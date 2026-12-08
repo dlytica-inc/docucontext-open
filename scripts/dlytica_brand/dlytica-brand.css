@@ -1,0 +1,17 @@
+/* DataNature Flows: brand layer over Langflow's compiled UI (scripts/dlytica_langflow_brand.py). */
+
+/* Header home button: the DataNature icon instead of the Langflow mark. */
+[data-testid="app-header"] [data-testid="icon-ChevronLeft"] > svg {
+  display: none !important;
+}
+[data-testid="app-header"] [data-testid="icon-ChevronLeft"] {
+  background: url("./datanature-icon.svg") center / 22px 22px no-repeat;
+}
+
+/* Account menu: no GitHub, Discord or X entries. */
+:is(a, [role="menuitem"], div):has(> #menu_github_button),
+:is(a, [role="menuitem"], div):has(> #menu_discord_button),
+:is(a, [role="menuitem"], div):has(> #menu_twitter_button),
+:is(a, [role="menuitem"], div):has(> #menu_x_button) {
+  display: none !important;
+}
