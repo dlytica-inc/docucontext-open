@@ -50,6 +50,11 @@ COPY --chmod=755 scripts/langflow-entrypoint.py /usr/local/bin/langflow-entrypoi
 COPY scripts/patch_langflow_openrag_bundle.py /tmp/patch_langflow_openrag_bundle.py
 USER root
 RUN python3 /tmp/patch_langflow_openrag_bundle.py
+# DLytica: brand the compiled frontend as DataNature Flows (fails the build if Langflow moved
+# the code it edits).
+COPY scripts/dlytica_langflow_brand.py /tmp/dlytica_brand/dlytica_langflow_brand.py
+COPY scripts/dlytica_brand/ /tmp/dlytica_brand/dlytica_brand/
+RUN python3 /tmp/dlytica_brand/dlytica_langflow_brand.py && rm -rf /tmp/dlytica_brand
 # DLytica: brand the UI as DataNature Flows and add the DataNature starter flow.
 COPY scripts/dlytica_langflow_brand.py /tmp/dlytica/dlytica_langflow_brand.py
 COPY scripts/dlytica_brand/ /tmp/dlytica/dlytica_brand/
