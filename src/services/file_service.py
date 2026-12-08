@@ -31,16 +31,19 @@ class FileService:
         mimetype: str | None = None,
         owner: str | None = None,
         search: str | None = None,
+        labels: list[str] | None = None,
     ) -> dict[str, Any]:
         """
         List ingested files with server-side pagination, filtering, and sorting.
+
+        ``labels`` keeps only files whose chunks carry one of them (collection membership).
 
         Aggregates chunks by filename using OpenSearch terms aggregation,
         then paginates and sorts the resulting file list in-memory.
         """
         opensearch_client = self.session_manager.get_user_opensearch_client(user_id, jwt_token)
 
-        query = self._build_filter_query(user_id, connector_type, mimetype, owner, search)
+        query = self._build_filter_query(user_id, connector_type, mimetype, owner, search, labels)
         agg_body = self._build_file_aggregation(query)
 
         try:
@@ -104,10 +107,13 @@ class FileService:
         mimetype: str | None = None,
         owner: str | None = None,
         search: str | None = None,
+        labels: list[str] | None = None,
     ) -> dict[str, Any]:
         """Build the bool query with optional filters + filename search."""
         must = []
         filter_clauses = []
+        if labels:
+            filter_clauses.append({"terms": {"labels": list(labels)}})
 
         if connector_type:
             filter_clauses.append({"term": {"connector_type": connector_type}})

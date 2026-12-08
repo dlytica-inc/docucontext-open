@@ -389,3 +389,89 @@ class TestSearchFilesPublic:
         assert kwargs["connector_type"] == "gdrive"
         assert kwargs["mimetype"] == "text/plain"
         assert kwargs["owner"] == "user-7"
+
+
+class TestGetAllFilesByCollection:
+    """GET /v1/files/get_all?filter_id=… lists only that collection's files."""
+
+    @staticmethod
+    def _user():
+        return User(user_id="kc-1", email="ana@bank.example", name="Ana", jwt_token="jwt")
+
+    @staticmethod
+    def _filter_service(found):
+        svc = MagicMock()
+        svc.get_knowledge_filter = AsyncMock(return_value=found)
+        return svc
+
+    @staticmethod
+    def _file_service():
+        svc = MagicMock()
+        svc.list_files = AsyncMock(
+            return_value={"files": [], "total": 0, "page": 1, "page_size": 500}
+        )
+        return svc
+
+    @pytest.mark.asyncio
+    async def test_filters_by_the_collection_label_as_the_caller(self):
+        files = self._file_service()
+        filters = self._filter_service(
+            {
+                "success": True,
+                "filter": {"id": "f1", "query_data": '{"filters": {"labels": ["collection:f1"]}}'},
+            }
+        )
+        resp = await get_all_files(
+            filter_id="f1", file_service=files, knowledge_filter_service=filters, user=self._user()
+        )
+        assert resp.status_code == 200
+        filters.get_knowledge_filter.assert_awaited_once_with("f1", user_id="kc-1", jwt_token="jwt")
+        assert files.list_files.await_args.kwargs["labels"] == ["collection:f1"]
+
+    @pytest.mark.asyncio
+    async def test_without_filter_lists_everything_visible(self):
+        files = self._file_service()
+        resp = await get_all_files(
+            filter_id=None,
+            file_service=files,
+            knowledge_filter_service=MagicMock(),
+            user=self._user(),
+        )
+        assert resp.status_code == 200
+        assert files.list_files.await_args.kwargs["labels"] is None
+
+    @pytest.mark.asyncio
+    async def test_unknown_or_invisible_filter_is_404(self):
+        files = self._file_service()
+        resp = await get_all_files(
+            filter_id="nope",
+            file_service=files,
+            knowledge_filter_service=self._filter_service({"success": False, "error": "not found"}),
+            user=self._user(),
+        )
+        assert resp.status_code == 404
+        files.list_files.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_plain_saved_search_is_not_a_collection(self):
+        files = self._file_service()
+        resp = await get_all_files(
+            filter_id="f2",
+            file_service=files,
+            knowledge_filter_service=self._filter_service(
+                {
+                    "success": True,
+                    "filter": {"id": "f2", "query_data": '{"filters": {"data_sources": ["*"]}}'},
+                }
+            ),
+            user=self._user(),
+        )
+        assert resp.status_code == 400
+        files.list_files.assert_not_called()
+
+
+def test_label_clause_in_file_query():
+    from services.file_service import FileService
+
+    q = FileService._build_filter_query(MagicMock(), "kc-1", labels=["collection:f1"])
+    assert {"terms": {"labels": ["collection:f1"]}} in q["bool"]["filter"]
