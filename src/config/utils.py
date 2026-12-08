@@ -82,6 +82,22 @@ def get_public_key_from_issuer(
         except ValueError:
             key_payload = response.text
 
+    # An OIDC discovery document points at the JWKS instead of carrying keys.
+    if (
+        isinstance(key_payload, dict)
+        and key_payload.get("jwks_uri")
+        and not key_payload.get("keys")
+    ):
+        jwks_uri = str(key_payload["jwks_uri"])
+        try:
+            with httpx.Client(verify=verify_tls, timeout=timeout) as client:
+                response = client.get(jwks_uri)
+                response.raise_for_status()
+        except httpx.HTTPError as exc:
+            logger.error("Failed to fetch JWKS", jwks_uri=jwks_uri, error=str(exc))
+            raise
+        key_payload = response.json()
+
     public_key = _load_public_key_from_payload(key_payload, key_id)
     _ISSUER_PUBLIC_KEY_CACHE[cache_key] = public_key
     logger.debug("Public key cached", issuer=issuer, key_id=key_id)
@@ -95,16 +111,17 @@ def verify_jwt_from_issuer(
     audience: str | list[str] | None = None,
     verify_tls: bool = True,
     timeout: float = 10.0,
+    trusted_issuers: tuple[str, ...] = (),
 ) -> dict[str, Any] | None:
     """Verify a JWT by discovering the signing key from the token's own ``iss``
     claim (JWKS/PEM served at the issuer URL), then checking the signature and
     the standard ``iss``/``sub``/``exp``/``iat`` claims.
 
-    There is NO issuer allowlist: the ``iss`` URL is trusted to publish its own
-    verification keys. This suits a deployment where an upstream gateway has
-    already authenticated the caller and forwards the JWT — the gateway controls
-    which ``iss`` reaches this code. If the header can be set by untrusted
-    clients, pin the issuer instead.
+    Without ``trusted_issuers`` the ``iss`` URL is trusted to publish its own
+    verification keys. That only suits a deployment where an upstream gateway
+    controls which ``iss`` reaches this code. With ``trusted_issuers`` set, a
+    token naming any other issuer is rejected before any key is fetched, and
+    keys come from the issuer's OIDC discovery document.
     """
     raw_token = _strip_bearer_prefix(token)
     alg = kid = issuer = None
@@ -135,8 +152,15 @@ def verify_jwt_from_issuer(
             )
             return None
 
+        key_url = issuer
+        if trusted_issuers:
+            if issuer.rstrip("/") not in {i.rstrip("/") for i in trusted_issuers}:
+                logger.warning("JWT rejected: issuer not trusted", iss=issuer, kid=kid)
+                return None
+            key_url = issuer.rstrip("/") + "/.well-known/openid-configuration"
+
         public_key = get_public_key_from_issuer(
-            issuer,
+            key_url,
             header.get("kid"),
             verify_tls=verify_tls,
             timeout=timeout,
@@ -190,11 +214,21 @@ def resolve_jwt_claims(token: str | None) -> dict[str, Any] | None:
     if not token or not str(token).strip():
         return None
 
-    from config.settings import get_jwt_issuer_verify_tls, get_jwt_verify_signature
+    from config.settings import (
+        get_jwt_algorithms,
+        get_jwt_issuer_verify_tls,
+        get_jwt_trusted_issuers,
+        get_jwt_verify_signature,
+    )
 
     if get_jwt_verify_signature():
         logger.debug("JWT claims: verifying signature")
-        return verify_jwt_from_issuer(token, verify_tls=get_jwt_issuer_verify_tls())
+        return verify_jwt_from_issuer(
+            token,
+            algorithms=get_jwt_algorithms(),
+            verify_tls=get_jwt_issuer_verify_tls(),
+            trusted_issuers=get_jwt_trusted_issuers(),
+        )
 
     from auth import ibm_auth
 
