@@ -611,6 +611,25 @@ def get_jwt_issuer_verify_tls() -> bool:
     )
 
 
+def get_jwt_trusted_issuers() -> tuple[str, ...]:
+    """Comma-separated issuer URLs a forwarded JWT may name (e.g. a Keycloak
+    realm URL). Empty keeps the historical behaviour of trusting the token's
+    own ``iss``; set it whenever untrusted clients could reach the JWT header."""
+    raw = os.getenv("OPENRAG_JWT_TRUSTED_ISSUERS", "")
+    return tuple(i.strip() for i in raw.split(",") if i.strip())
+
+
+def get_jwt_algorithms() -> tuple[str, ...]:
+    """Signature algorithms accepted for forwarded JWTs (default ES256).
+    Keycloak and most OIDC providers sign with RS256."""
+    raw = os.getenv("OPENRAG_JWT_ALGORITHMS", "ES256")
+    algs = tuple(a.strip() for a in raw.split(",") if a.strip())
+    # "none" and HMAC algorithms make no sense for issuer-published keys.
+    return tuple(a for a in algs if a.upper() != "NONE" and not a.upper().startswith("HS")) or (
+        "ES256",
+    )
+
+
 def get_jwt_verify_signature() -> bool:
     """When true, verify forwarded JWTs via issuer JWKS; when false, decode
     claims only (upstream auth must have authenticated the caller)."""
