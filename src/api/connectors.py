@@ -15,6 +15,7 @@ from dependencies import (
     get_connector_service,
     get_current_user,
     get_db_session,
+    get_knowledge_filter_service,
     get_rbac_service,
     get_session_manager,
     has_effective_permission,
@@ -1001,6 +1002,7 @@ async def _sync_existing_connector_files(
     allow_anonymous_delete: bool = False,
     reconcile: bool = True,
     max_files: int | None = None,
+    filter_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Re-sync the files already indexed for a connector type — the shared
     no-selection Sync flow used by both ``connector_sync`` and
@@ -1080,6 +1082,7 @@ async def _sync_existing_connector_files(
                 replace_duplicates=True,
                 shared=shared,
                 allow_anonymous_delete=allow_anonymous_delete,
+                filter_ids=filter_ids,
             )
         else:
             if max_files is not None:
@@ -1093,6 +1096,7 @@ async def _sync_existing_connector_files(
                 replace_duplicates=_connector_sync_should_replace(connector_type),
                 shared=shared,
                 allow_anonymous_delete=allow_anonymous_delete,
+                filter_ids=filter_ids,
             )
     else:
         # Fallback: use filename filtering (for Langflow-ingested files without document_id)
@@ -1111,6 +1115,7 @@ async def _sync_existing_connector_files(
             replace_duplicates=_connector_sync_should_replace(connector_type),
             shared=shared,
             allow_anonymous_delete=allow_anonymous_delete,
+            filter_ids=filter_ids,
         )
     return {"outcome": "synced", "task_id": task_id}
 
@@ -1147,6 +1152,8 @@ class ConnectorSyncBody(BaseModel):
     # and files already in the index keep the sharing state they have. The
     # connector UI already sends the flag only when the toggle is on screen.
     shared: bool | None = None
+    # Saved knowledge filters (collections) each synced file joins, as on upload.
+    filter_ids: list[str] | None = None
 
 
 class ConnectorCheckDuplicatesBody(BaseModel):
@@ -1871,10 +1878,24 @@ async def connector_sync(
     user: User = Depends(require_permission("connectors:use")),
     session: AsyncSession = Depends(get_db_session),
     rbac=Depends(get_rbac_service),
+    knowledge_filter_service=Depends(get_knowledge_filter_service),
 ):
     """Sync files from all active connections of a connector type"""
     if denied := await _connector_access_denied(request, session, connector_type):
         return denied
+    from services.collection_membership import normalize_filter_ids, validate_ingest_filter_ids
+
+    requested_filter_ids = normalize_filter_ids(body.filter_ids)
+    if requested_filter_ids:
+        rejection = await validate_ingest_filter_ids(
+            requested_filter_ids,
+            request=request,
+            user=user,
+            rbac=rbac,
+            knowledge_filter_service=knowledge_filter_service,
+        )
+        if rejection is not None:
+            return rejection
     if is_plugin_connector_type(connector_type) and (
         body.sync_all
         or body.bucket_filter
@@ -2044,6 +2065,7 @@ async def connector_sync(
                 preview_mode=preview_mode,
                 shared=body.shared,
                 allow_anonymous_delete=allow_anonymous_delete,
+                filter_ids=requested_filter_ids,
             )
         elif body.sync_all or body.bucket_filter:
             # Full ingest: discover and ingest all files (or files from specific buckets).
@@ -2231,6 +2253,7 @@ async def connector_sync(
                             preview_mode=preview_mode,
                             shared=body.shared,
                             allow_anonymous_delete=allow_anonymous_delete,
+                            filter_ids=requested_filter_ids,
                         )
                     )
                 if replace_ids:
@@ -2246,6 +2269,7 @@ async def connector_sync(
                             preview_mode=preview_mode,
                             shared=body.shared,
                             allow_anonymous_delete=allow_anonymous_delete,
+                            filter_ids=requested_filter_ids,
                         )
                     )
             else:
@@ -2258,6 +2282,7 @@ async def connector_sync(
                     ingest_settings=body.settings,
                     shared=body.shared,
                     allow_anonymous_delete=allow_anonymous_delete,
+                    filter_ids=requested_filter_ids,
                 )
         else:
             # No files specified - sync only files already in OpenSearch for this connector
@@ -2295,6 +2320,7 @@ async def connector_sync(
                 ingest_settings=body.settings,
                 shared=body.shared,
                 allow_anonymous_delete=allow_anonymous_delete,
+                filter_ids=requested_filter_ids,
                 # Strict gating: skip orphan reconcile when sync is capped — we'd
                 # see a partial remote listing and delete legitimate files.
                 reconcile=body.max_files is None,
