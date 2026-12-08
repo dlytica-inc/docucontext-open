@@ -264,6 +264,7 @@ class ConnectorService:
         shared: bool | None = False,
         *,
         allow_anonymous_delete: bool,
+        filter_ids: list[str] | None = None,
     ) -> str:
         """
         Sync files from a connector connection using existing task tracking system.
@@ -420,6 +421,7 @@ class ConnectorService:
             file_ids,
             processor,
             original_filenames=original_filenames,
+            filter_ids=filter_ids,
         )
 
         return task_id
@@ -437,6 +439,7 @@ class ConnectorService:
         shared: bool | None = False,
         *,
         allow_anonymous_delete: bool,
+        filter_ids: list[str] | None = None,
     ) -> str:
         """
         Sync specific files by their IDs (used for webhook-triggered syncs or manual selection).
@@ -611,6 +614,7 @@ class ConnectorService:
             processor,
             original_filenames=original_filenames,
             preview_mode=preview_mode,
+            filter_ids=filter_ids,
         )
 
         return task_id
