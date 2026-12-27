@@ -14,6 +14,7 @@ from .base import (
     normalize_etag,
 )
 from .connection_manager import ConnectionManager
+from .registry import SHARED_SYNC_BY_NAME
 
 logger = get_logger(__name__)
 
@@ -44,6 +45,11 @@ def _next_page_token(file_list: dict[str, Any]) -> str | None:
     accepted now so a connector written against either convention still pages.
     """
     return file_list.get("next_page_token") or file_list.get("nextPageToken")
+
+
+def _may_sync_shared(connector: BaseConnector) -> bool:
+    """The connection decides: its type may support shared sync while this one refuses."""
+    return connector.CONNECTOR_TYPE in SHARED_SYNC_BY_NAME or bool(connector.allows_shared_sync())
 
 
 class ConnectorService:
@@ -305,8 +311,8 @@ class ConnectorService:
         if not connector.is_authenticated:
             raise ValueError(f"Connection '{connection_id}' not authenticated")
 
-        if shared and connector.CONNECTOR_TYPE != "ibm_cos":
-            raise ValueError("shared flag is only supported for the ibm_cos connector")
+        if shared and not _may_sync_shared(connector):
+            raise ValueError("shared flag is not supported for this connection")
 
         from services import failed_ingestion_service
 
@@ -472,8 +478,8 @@ class ConnectorService:
         if not connector.is_authenticated:
             raise ValueError(f"Connection '{connection_id}' not authenticated")
 
-        if shared and connector.CONNECTOR_TYPE != "ibm_cos":
-            raise ValueError("shared flag is only supported for the ibm_cos connector")
+        if shared and not _may_sync_shared(connector):
+            raise ValueError("shared flag is not supported for this connection")
 
         if not file_ids:
             raise ValueError("No file IDs provided")

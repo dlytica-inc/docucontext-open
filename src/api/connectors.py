@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import get_index_name, is_workspace_oauth_overrides_enabled
 from connectors.base import normalize_etag
-from connectors.registry import is_plugin_connector_type
+from connectors.registry import is_plugin_connector_type, supports_shared_sync
 from connectors.sharepoint.utils import is_valid_sharepoint_url
 from dependencies import (
     get_connector_service,
@@ -1933,9 +1933,9 @@ async def connector_sync(
         )
         jwt_token = user.jwt_token
 
-        if body.shared and connector_type != "ibm_cos":
+        if body.shared and not supports_shared_sync(connector_type):
             return JSONResponse(
-                {"error": "shared flag is only supported for the ibm_cos connector"},
+                {"error": f"shared flag is not supported for the {connector_type} connector"},
                 status_code=400,
             )
 

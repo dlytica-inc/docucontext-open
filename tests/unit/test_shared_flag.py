@@ -187,7 +187,7 @@ def test_connector_sync_body_shared_false_is_explicit():
 
 @pytest.mark.asyncio
 async def test_non_cos_connector_rejects_shared_true():
-    """The API handler must return 400 when shared=True and connector_type != ibm_cos."""
+    """The API handler must return 400 when shared=True and the connector does not support it."""
     from unittest.mock import AsyncMock, MagicMock
 
     from api.connectors import ConnectorSyncBody, connector_sync
@@ -216,7 +216,7 @@ async def test_non_cos_connector_rejects_shared_true():
     import json
 
     detail = json.loads(response.body)
-    assert "ibm_cos" in detail["error"]
+    assert "google_drive" in detail["error"]
 
 
 @pytest.mark.asyncio
