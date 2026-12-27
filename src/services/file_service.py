@@ -128,8 +128,8 @@ class FileService:
         labels: list[str] | None = None,
     ) -> dict[str, Any]:
         """Build the bool query with optional filters + filename search."""
-        must = []
-        filter_clauses = []
+        must: list[dict[str, Any]] = []
+        filter_clauses: list[dict[str, Any]] = []
         if labels:
             filter_clauses.append({"terms": {"labels": list(labels)}})
 
