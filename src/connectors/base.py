@@ -127,6 +127,11 @@ class BaseConnector(ABC):
     # this type confirms via is_definitively_missing(); the base implementation
     # never confirms, so setting the flag without overriding it deletes nothing.
     REQUIRES_CONFIRMED_DELETION: bool = False
+    # Set True when a sync may index this connector's files for every signed-in
+    # user ("shared": no owner, see resolve_shared_owner_fields). Only for a
+    # source whose content is not private to the person who connected it, such
+    # as a public website. The caller still needs knowledge:delete:anonymous.
+    SUPPORTS_SHARED_SYNC: bool = False
     # Connector-specific keys in the config dict that must be encrypted at rest.
     SECRET_CONFIG_KEYS: tuple = ()
 
@@ -378,6 +383,15 @@ class BaseConnector(ABC):
         connectors only need to provide their own alias resolution.
         """
         return []
+
+    def allows_shared_sync(self) -> bool:
+        """Whether this connection may be synced as shared.
+
+        Follows the class by default. Override to refuse a connection whose
+        content is not everyone's, for example one that reads the source with a
+        credential.
+        """
+        return self.SUPPORTS_SHARED_SYNC
 
     @classmethod
     def get_auth_user_principals(cls, user: Any) -> list[str]:

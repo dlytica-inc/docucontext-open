@@ -225,6 +225,19 @@ def get_connector_class(connector_type: str) -> type[BaseConnector] | None:
     return None
 
 
+# Shared sync was first wired to this type by name. Its class is not part of
+# every build, so the name stays alongside the class flag.
+SHARED_SYNC_BY_NAME = frozenset({"ibm_cos"})
+
+
+def supports_shared_sync(connector_type: str) -> bool:
+    """Whether a sync of this connector type may index files for every user."""
+    if connector_type in SHARED_SYNC_BY_NAME:
+        return True
+    cls = get_connector_class(connector_type)
+    return bool(cls is not None and cls.SUPPORTS_SHARED_SYNC)
+
+
 def get_connection_backed_connector_classes() -> list[type[BaseConnector]]:
     """Connectors which are valid ConnectionManager connection records."""
     return [cls for cls in get_connector_classes() if cls.CONNECTOR_KIND in {"oauth", "bucket"}]
