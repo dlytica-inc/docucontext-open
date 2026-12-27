@@ -13,6 +13,24 @@ from utils.logging_config import get_logger
 logger = get_logger(__name__)
 
 
+# What a connector records about a file at ingest (connectors/service.py): its id and timestamp
+# at the source, the source's entity tag, and the connector's own metadata. A listing returns
+# them so a client need not search chunks to learn where a document came from.
+SOURCE_FIELDS = ("connector_file_id", "modified_time", "content_etag", "metadata")
+
+
+def source_fields(source: dict[str, Any]) -> dict[str, Any]:
+    """The source fields of one file, empty for a file without them (an upload)."""
+    metadata = source.get("metadata")
+    return {
+        "connector_file_id": source.get("connector_file_id") or "",
+        "modified_time": source.get("modified_time") or "",
+        "content_etag": source.get("content_etag") or "",
+        # older chunks may hold something else here; a client is promised a mapping
+        "metadata": metadata if isinstance(metadata, dict) else {},
+    }
+
+
 class FileService:
     """Provides file-level views over the chunk-based OpenSearch index."""
 
@@ -110,8 +128,8 @@ class FileService:
         labels: list[str] | None = None,
     ) -> dict[str, Any]:
         """Build the bool query with optional filters + filename search."""
-        must = []
-        filter_clauses = []
+        must: list[dict[str, Any]] = []
+        filter_clauses: list[dict[str, Any]] = []
         if labels:
             filter_clauses.append({"terms": {"labels": list(labels)}})
 
@@ -183,6 +201,7 @@ class FileService:
                                     "allowed_users",
                                     "allowed_groups",
                                     "allowed_principal_labels",
+                                    *SOURCE_FIELDS,
                                 ],
                                 "sort": [{"indexed_time": {"order": "desc"}}],
                             }
@@ -222,6 +241,7 @@ class FileService:
                     "allowed_users": source.get("allowed_users", []),
                     "allowed_groups": source.get("allowed_groups", []),
                     "allowed_principal_labels": source.get("allowed_principal_labels", []),
+                    **source_fields(source),
                 }
             )
 

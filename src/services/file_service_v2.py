@@ -22,6 +22,7 @@ from typing import Any
 from opensearchpy.exceptions import NotFoundError
 
 from config.settings import get_index_name
+from services.file_service import SOURCE_FIELDS, source_fields
 from utils.logging_config import get_logger
 from utils.opensearch_queries import build_date_range_query
 
@@ -544,6 +545,7 @@ class FileServiceV2:
                                     "record_kind",
                                     "status",
                                     "error",
+                                    *SOURCE_FIELDS,
                                 ],
                                 "sort": [{"indexed_time": {"order": "desc"}}],
                             }
@@ -609,6 +611,7 @@ class FileServiceV2:
                                     "record_kind",
                                     "status",
                                     "error",
+                                    *SOURCE_FIELDS,
                                 ],
                                 "sort": [{"indexed_time": {"order": "desc"}}],
                             }
@@ -723,6 +726,7 @@ class FileServiceV2:
                     "web_child_count": source.get("web_child_count", 0),
                     "status": source.get("status", "active"),
                     "error": source.get("error", ""),
+                    **source_fields(source),
                 }
             )
         return files
