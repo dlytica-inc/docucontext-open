@@ -390,6 +390,11 @@ class BaseConnector(ABC):
         Follows the class by default. Override to refuse a connection whose
         content is not everyone's, for example one that reads the source with a
         credential.
+
+        Asked only when a sync is sent as shared. A later sync with no stated
+        intent keeps a file as it is indexed, so a file that is already shared
+        stays shared: do not add a credential to a connection that was synced
+        as shared, connect the private source separately.
         """
         return self.SUPPORTS_SHARED_SYNC
 
