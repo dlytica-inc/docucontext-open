@@ -71,6 +71,9 @@ class FileTask:
     # Saved knowledge filters this file joins once its task completes
     # (services.collection_membership).
     filter_ids: tuple[str, ...] = ()
+    # Synced with an explicit shared flag: its chunks carry no owner, and it still
+    # joins the filters it was asked for.
+    shared: bool = False
     collection_labels_applied: bool = False
     # A replace could not read the filters the old chunks belonged to, so the
     # file may have left them. Reported as collection_warning at completion.

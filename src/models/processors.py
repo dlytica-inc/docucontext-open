@@ -1383,6 +1383,7 @@ class ConnectorFileProcessor(TaskProcessor):
         self, upload_task: UploadTask, item: str, file_task: FileTask
     ) -> None:
         """Process a connector file using unified methods"""
+        file_task.shared = self.shared is True
         file_task.status = TaskStatus.RUNNING
         file_task.updated_at = time.time()
 

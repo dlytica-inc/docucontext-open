@@ -147,19 +147,16 @@ def filter_scope(filter_doc: dict) -> list[str]:
     return sorted(key for key in concrete if key != LABELS_FIELD)
 
 
-def build_own_document_chunks_query(document_id: str, user_id: str | None) -> dict:
+def build_own_document_chunks_query(
+    document_id: str, user_id: str | None, shared: bool = False
+) -> dict:
     """Chunks of ``document_id`` that belong to ``user_id``.
 
     For the anonymous (no-auth) user, chunks indexed without an owner count as
-    theirs too.
+    theirs too. So they do for a file the caller synced as ``shared``: those
+    chunks have no owner, and only someone allowed to share gets that far.
     """
-    from utils.opensearch_queries import build_owner_or_shared_filter
-
-    owner_clause: dict
-    if user_id in _ANONYMOUS_USER_IDS:
-        owner_clause = build_owner_or_shared_filter("anonymous")
-    else:
-        owner_clause = {"term": {"owner": user_id}}
+    owner_clause = _owner_clause(user_id, shared)
     return {
         "bool": {
             "filter": [
@@ -170,15 +167,21 @@ def build_own_document_chunks_query(document_id: str, user_id: str | None) -> di
     }
 
 
-def _own_filename_query(filename: str, user_id: str | None) -> dict:
-    """Chunks indexed under ``filename`` (or one of its aliases) owned by ``user_id``."""
-    from utils.file_utils import get_filename_aliases
+def _owner_clause(user_id: str | None, shared: bool) -> dict:
     from utils.opensearch_queries import build_owner_or_shared_filter
 
     if user_id in _ANONYMOUS_USER_IDS:
-        owner_clause = build_owner_or_shared_filter("anonymous")
-    else:
-        owner_clause = {"term": {"owner": user_id}}
+        return build_owner_or_shared_filter("anonymous")
+    if shared and user_id:
+        return build_owner_or_shared_filter(user_id)
+    return {"term": {"owner": user_id}}
+
+
+def _own_filename_query(filename: str, user_id: str | None, shared: bool = False) -> dict:
+    """Chunks indexed under ``filename`` (or one of its aliases) owned by ``user_id``."""
+    from utils.file_utils import get_filename_aliases
+
+    owner_clause = _owner_clause(user_id, shared)
     names = get_filename_aliases(filename) or [filename]
     return {"bool": {"filter": [{"terms": {"filename": names}}, owner_clause]}}
 
@@ -198,7 +201,7 @@ async def carry_over_memberships(file_task: FileTask, filename: str, user_id: st
             index=get_index_name(),
             body={
                 "size": 0,
-                "query": _own_filename_query(filename, user_id),
+                "query": _own_filename_query(filename, user_id, file_task.shared),
                 "aggs": {
                     "labels": {
                         "terms": {
@@ -233,14 +236,14 @@ async def carry_over_memberships(file_task: FileTask, filename: str, user_id: st
 
 
 async def _find_own_document_id(
-    os_client, index_name: str, filename: str, user_id: str | None
+    os_client, index_name: str, filename: str, user_id: str | None, shared: bool = False
 ) -> str | None:
     response = await os_client.search(
         index=index_name,
         body={
             "size": 1,
             "_source": ["document_id"],
-            "query": _own_filename_query(filename, user_id),
+            "query": _own_filename_query(filename, user_id, shared),
         },
     )
     hits = ((response or {}).get("hits") or {}).get("hits") or []
@@ -370,7 +373,12 @@ async def _ensure_filter_condition(os_client, filter_id: str) -> None:
 
 
 async def _label_document_chunks(
-    os_client, index_name: str, document_id: str, user_id: str | None, labels: list[str]
+    os_client,
+    index_name: str,
+    document_id: str,
+    user_id: str | None,
+    labels: list[str],
+    shared: bool = False,
 ) -> None:
     """Add ``labels`` to the caller's chunks of a document, retrying conflicts.
 
@@ -383,7 +391,7 @@ async def _label_document_chunks(
         response = await os_client.update_by_query(
             index=index_name,
             body={
-                "query": build_own_document_chunks_query(document_id, user_id),
+                "query": build_own_document_chunks_query(document_id, user_id, shared),
                 "script": {
                     "lang": "painless",
                     "source": _ADD_LABELS_SCRIPT,
@@ -462,7 +470,7 @@ async def apply_collection_labels(upload_task: UploadTask, user_id: str | None) 
             continue
         try:
             document_id = await _find_own_document_id(
-                os_client, index_name, file_task.filename or "", user_id
+                os_client, index_name, file_task.filename or "", user_id, file_task.shared
             )
         except Exception as e:
             logger.error(
@@ -518,7 +526,7 @@ async def apply_collection_labels(upload_task: UploadTask, user_id: str | None) 
         labels = [collection_label(fid) for fid in live_ids]
         try:
             await _label_document_chunks(
-                os_client, index_name, file_task.document_id, user_id, labels
+                os_client, index_name, file_task.document_id, user_id, labels, file_task.shared
             )
         except Exception as e:
             logger.error(
