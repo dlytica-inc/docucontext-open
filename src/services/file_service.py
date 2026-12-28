@@ -8,6 +8,7 @@ with support for pagination, filtering, sorting, and fuzzy search.
 from typing import Any
 
 from config.settings import get_index_name
+from services.editions import mark_editions
 from utils.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -73,7 +74,7 @@ class FileService:
             logger.error("Failed to list files", error=str(e))
             raise
 
-        files = self._parse_aggregation_buckets(result)
+        files = mark_editions(self._parse_aggregation_buckets(result))
         files = self._sort_files(files, sort_by, sort_order)
 
         total = len(files)

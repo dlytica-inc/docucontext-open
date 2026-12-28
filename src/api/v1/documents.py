@@ -5,9 +5,12 @@ Provides document ingestion and management.
 Uses API key authentication.
 """
 
+import re
+from datetime import UTC, datetime
+
 from fastapi import Depends, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from api.documents import delete_documents_by_filename_core
 from api.router import upload_ingest_router
@@ -23,10 +26,13 @@ from dependencies import (
     require_api_key_any_permission,
     require_api_key_permission,
 )
+from services.document_metadata import set_document_metadata
 from session_manager import User
 from utils.logging_config import get_logger
 
 logger = get_logger(__name__)
+
+_METADATA_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
 require_document_delete_permission = require_api_key_any_permission(
     ("knowledge:delete:own", "knowledge:delete:anonymous")
@@ -236,3 +242,51 @@ async def delete_document_endpoint(
         can_delete_anonymous=can_delete_anonymous,
     )
     return JSONResponse(payload, status_code=status_code)
+
+
+class DocumentMetadataV1Body(BaseModel):
+    filename: str = Field(min_length=1, max_length=1000)
+    modified_time: datetime | None = None
+    metadata: dict[str, str | int | float | bool] | None = Field(None, max_length=50)
+
+    @field_validator("metadata")
+    @classmethod
+    def _short(cls, value):
+        for key, item in (value or {}).items():
+            if not _METADATA_KEY.fullmatch(key):
+                raise ValueError("a metadata name is 1 to 64 letters, digits or underscores")
+            if len(str(item)) > 2000:
+                raise ValueError(f"metadata {key!r} is longer than 2000 characters")
+        return value
+
+
+async def update_document_metadata_endpoint(
+    body: DocumentMetadataV1Body,
+    user: User = Depends(require_api_key_permission("knowledge:upload")),
+):
+    """Say when one of your documents is from, and what it is. PATCH /v1/documents
+
+    ``modified_time`` is the document's own date: without it a document copied from elsewhere
+    seems to be from the day it was loaded. ``metadata`` is added to what is there. Listings
+    return both; ``family`` and ``edition`` tell which edition is the latest (services/editions.py).
+    Only the caller's own documents change, and nothing is indexed again.
+    """
+    if body.modified_time is None and not body.metadata:
+        return JSONResponse({"error": "Provide `modified_time` or `metadata`"}, status_code=400)
+    moment = body.modified_time
+    if moment is not None and moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    try:
+        updated = await set_document_metadata(
+            body.filename,
+            user.user_id,
+            modified_time=moment.isoformat() if moment else None,
+            # As text: the index takes a field's type from its first value and refuses others.
+            metadata={k: str(v) for k, v in body.metadata.items()} if body.metadata else None,
+        )
+    except Exception as e:
+        logger.error("Could not update a document's metadata", error=str(e))
+        return JSONResponse({"error": "Failed to update the document"}, status_code=500)
+    if not updated:
+        return JSONResponse({"error": "Document not found"}, status_code=404)
+    return JSONResponse({"success": True, "updated_chunks": updated})

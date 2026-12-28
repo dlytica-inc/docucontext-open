@@ -16,6 +16,13 @@ _START = "<<<LIBRARY_OVERVIEW>>>"
 _END = "<<<END_LIBRARY_OVERVIEW>>>"
 MAX_CHARS = 16_000
 _MAX_NAME = 160
+_EDITIONS = (
+    "Some documents above are older editions of a newer one. Passages of older editions turn up "
+    "in searches too: look at the document name of each passage. Answer from the latest edition, "
+    "and search again with its name if only older ones came up. Use an older edition only when "
+    "the user asks about it, or when you find nothing in the latest; then say which edition it "
+    "is and that a newer one exists. Always name the edition you answer from."
+)
 
 
 def _plain(text: object) -> str:
@@ -45,17 +52,34 @@ async def library_overview(
         logger.warning("Could not list a library for its chat", filter_id=filter_id, error=str(e))
         return None
 
-    names = [_plain(f.get("filename")) for f in listed.get("files") or []]
-    total = max(int(listed.get("total") or 0), len(names))
+    files = listed.get("files") or []
+    total = max(int(listed.get("total") or 0), len(files))
+    older: dict[str, list[str]] = {}
+    for f in files:
+        if f.get("newer_edition"):
+            older.setdefault(_plain(f["newer_edition"]), []).append(_plain(f.get("filename")))
     lines: list[str] = []
-    size = 0
-    for name in names:
-        size += len(name) + 3
+    size = shown = 0
+
+    def add(line: str, documents: int) -> bool:
+        nonlocal size, shown
+        size += len(line) + 1
         if size > MAX_CHARS:
+            return False
+        lines.append(line)
+        shown += documents
+        return True
+
+    # Current documents first, so a long library loses its older editions before them.
+    for f in files:
+        if not f.get("newer_edition") and not add(f"- {_plain(f.get('filename'))}", 1):
             break
-        lines.append(f"- {name}")
-    if total > len(lines):
-        lines.append(f"({total - len(lines)} more are not shown here)")
+    else:
+        for latest, names in older.items():
+            if not add(f'- Older editions of "{latest}": {"; ".join(names)}', len(names)):
+                break
+    if total > shown:
+        lines.append(f"({total - shown} more are not shown here)")
     count = "no documents" if not total else f"{total} document{'' if total == 1 else 's'}"
     return "\n".join(
         [
@@ -67,6 +91,7 @@ async def library_overview(
             "For a long list, give the total, group the documents by kind, and name examples. "
             "The names do not tell what a document says: for that, use the retrieval tool. "
             "Never say that you searched unless you called it.",
+            *([_EDITIONS] if older else []),
             _END,
         ]
     )

@@ -143,3 +143,26 @@ async def test_the_assistant_gets_it_and_the_conversation_does_not(monkeypatch):
     await agent.async_langflow_chat(MagicMock(), "flow", "What is here?", "u1", overview=note)
     assert "- a.pdf" in asked["prompt"]
     assert thread["messages"][0]["content"] == "What is here?"
+
+
+@pytest.mark.asyncio
+async def test_older_editions_are_listed_as_such_after_the_current_documents():
+    files = [
+        {"filename": "Directive 2080.pdf", "newer_edition": "Directive 2082.pdf"},
+        {"filename": "Directive 2081.pdf", "newer_edition": "Directive 2082.pdf"},
+        {"filename": "Directive 2082.pdf", "latest_edition": True},
+        {"filename": "Other.pdf"},
+    ]
+    listing = SimpleNamespace(list_files=AsyncMock(return_value={"files": files, "total": 4}))
+    text = await _overview(_found(), listing)
+    assert "holds 4 documents" in text and "not shown" not in text
+    current, older = text.split("- Older editions of ")
+    assert "- Directive 2082.pdf" in current and "- Other.pdf" in current
+    assert "Directive 2080.pdf" not in current
+    assert older.startswith('"Directive 2082.pdf": Directive 2080.pdf; Directive 2081.pdf\n')
+    assert "Answer from the latest edition" in text
+
+
+@pytest.mark.asyncio
+async def test_a_library_without_editions_gets_no_rule_about_them():
+    assert "edition" not in await _overview(_found(), _files("a.pdf"))
