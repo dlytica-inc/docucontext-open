@@ -573,6 +573,28 @@ def get_openrag_service_token() -> str | None:
     return os.getenv("OPENRAG_SERVICE_TOKEN")
 
 
+def opensearch_service_uses_token() -> bool:
+    """How the backend's own OpenSearch clients sign in (writer, index admin, startup check).
+
+    oss always uses basic auth. saas/on_prem use the platform service token, unless
+    ``OPENRAG_OPENSEARCH_SERVICE_AUTH=basic`` selects ``OPENSEARCH_USERNAME`` /
+    ``OPENSEARCH_PASSWORD``: a self-hosted OpenSearch whose admin login the operator owns
+    has no need of a token that expires. End users' requests always carry their own JWT."""
+    from utils.run_mode_utils import get_run_mode, is_run_mode_on_prem, is_run_mode_saas
+
+    if not (is_run_mode_saas() or is_run_mode_on_prem()):
+        return False
+    choice = os.getenv("OPENRAG_OPENSEARCH_SERVICE_AUTH", "").strip().lower() or "token"
+    if choice not in ("token", "basic"):
+        raise RuntimeError("OPENRAG_OPENSEARCH_SERVICE_AUTH must be 'token' or 'basic'.")
+    if choice == "basic" and not get_opensearch_password():
+        raise RuntimeError(
+            "OPENRAG_OPENSEARCH_SERVICE_AUTH=basic needs OPENSEARCH_PASSWORD "
+            f"in {get_run_mode()} mode."
+        )
+    return choice == "token"
+
+
 def get_jwt_auth_header() -> str:
     """HTTP header that may carry a gateway-forwarded JWT for /v1 (API-key)
     callers. Read per-call so tests can override via monkeypatch.setenv."""
@@ -1322,16 +1344,12 @@ class AppClients:
         self._docling_service = None
 
     async def initialize(self):
-        from utils.run_mode_utils import (
-            get_run_mode,
-            is_run_mode_on_prem,
-            is_run_mode_saas,
-        )
+        from utils.run_mode_utils import get_run_mode
 
         # Credentials for the global (backend-owned) writer client, by run mode:
         #   saas/on_prem -> platform service token (JWT); required, raises if unset
-        #   oss          -> OpenSearch basic auth
-        if is_run_mode_saas() or is_run_mode_on_prem():
+        #   oss, or OPENRAG_OPENSEARCH_SERVICE_AUTH=basic -> OpenSearch basic auth
+        if opensearch_service_uses_token():
             service_token = get_openrag_service_token()
             if not service_token:
                 raise RuntimeError(
@@ -1346,7 +1364,7 @@ class AppClients:
         else:
             os_auth = (get_opensearch_username(), get_opensearch_password())
             logger.info(
-                "Initializing global OpenSearch writer client: oss mode, "
+                f"Initializing global OpenSearch writer client: {get_run_mode()} mode, "
                 "using OpenSearch basic auth"
             )
             self.opensearch = AsyncOpenSearch(
@@ -2207,13 +2225,13 @@ class AppClients:
                           for call-site compatibility but no longer consulted)
                           lacks index-admin privileges on managed OpenSearch,
                           so admin calls (e.g. HEAD /<index>) would fail.
-          oss          -> OpenSearch basic auth
+          oss, or OPENRAG_OPENSEARCH_SERVICE_AUTH=basic -> OpenSearch basic auth
 
         Raises RuntimeError when saas/on_prem is missing OPENRAG_SERVICE_TOKEN.
         """
-        from utils.run_mode_utils import get_run_mode, is_run_mode_on_prem, is_run_mode_saas
+        from utils.run_mode_utils import get_run_mode
 
-        if is_run_mode_saas() or is_run_mode_on_prem():
+        if opensearch_service_uses_token():
             service_token = get_openrag_service_token()
             if not service_token:
                 raise RuntimeError(
@@ -2225,7 +2243,7 @@ class AppClients:
                 "using platform service token"
             )
             return self.create_opensearch_client_from_jwt(service_token)
-        # oss: build a fresh basic-auth client so credentials updated after
+        # basic: build a fresh client so credentials updated after
         # startup (e.g. during onboarding) take effect immediately.
         return self.create_basic_opensearch_client(
             get_opensearch_username(), get_opensearch_password()
