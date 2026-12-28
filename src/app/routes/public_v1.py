@@ -21,6 +21,9 @@ from api.v1 import (
     models as v1_models,
 )
 from api.v1 import (
+    originals as v1_originals,
+)
+from api.v1 import (
     search as v1_search,
 )
 from api.v1 import (
@@ -88,6 +91,20 @@ def register_public_v1_routes(app: FastAPI):
         "/v1/documents",
         v1_documents.update_document_metadata_endpoint,
         methods=["PATCH"],
+        tags=["public"],
+    )
+
+    # A document's original file, kept in object storage
+    app.add_api_route(
+        "/v1/documents/{document_id}/original",
+        v1_originals.get_original,
+        methods=["GET"],
+        tags=["public"],
+    )
+    app.add_api_route(
+        "/v1/documents/{document_id}/original",
+        v1_originals.put_original,
+        methods=["PUT"],
         tags=["public"],
     )
 

@@ -39,8 +39,11 @@ class LangflowFileService:
         document_index_writer=None,
         ingest_token_service=None,
         ingest_preview_service=None,
+        original_store=None,
     ):
 
+        # None means "use the store the environment configures, if any".
+        self._original_store = original_store
         self.flow_id_ingest = LANGFLOW_INGEST_FLOW_ID
         self.flows_service = flows_service
         self.docling_service = docling_service
@@ -51,6 +54,52 @@ class LangflowFileService:
         self._embedding_dimension_cache: dict[str, int] = {}
 
     _TRANSIENT_STATUS_CODES = {408, 429, 500, 502, 503, 504}
+
+    @property
+    def original_store(self):
+        if self._original_store is not None:
+            return self._original_store
+        from services.original_store import get_original_store
+
+        return get_original_store()
+
+    async def _keep_original(
+        self,
+        file_tuple: tuple[str, Any, str],
+        *,
+        document_id: str | None,
+        connector_file_id: str | None,
+        source_url: str | None,
+        original_filename: str | None,
+        original_mimetype: str | None,
+    ) -> None:
+        """Write the file to object storage under the id its chunks will carry.
+
+        No-op without a configured store. A write that fails stops the ingest:
+        a passage must not outlive the only copy of its document.
+        """
+        store = self.original_store
+        if store is None:
+            return
+        name, content, mimetype = (*file_tuple, "")[:3]
+        resolved = self._resolve_document_id([file_tuple], document_id, connector_file_id)
+        try:
+            await store.put(
+                resolved,
+                content,
+                filename=original_filename or str(name),
+                mimetype=original_mimetype or str(mimetype or ""),
+                source_url=source_url,
+            )
+        except Exception as error:
+            logger.error(
+                "[LF] Could not keep the original in object storage",
+                extra={"document_id": resolved, "error": str(error)},
+            )
+            raise RuntimeError(
+                f"The original of '{original_filename or name}' could not be kept in "
+                f"object storage, so it was not indexed: {error}"
+            ) from error
 
     @classmethod
     def _is_transient_status(cls, status_code: int) -> bool:
@@ -1215,6 +1264,16 @@ class LangflowFileService:
                     "elapsed_seconds": round(poll_result.elapsed_seconds, 2),
                 },
             )
+
+        # ── Keep the original (when object storage is configured) ───────
+        await self._keep_original(
+            file_tuple,
+            document_id=document_id,
+            connector_file_id=connector_file_id,
+            source_url=source_url,
+            original_filename=original_filename,
+            original_mimetype=original_mimetype,
+        )
 
         # ── Phase 2: trigger Langflow ingestion ─────────────────────────
         final_tweaks = LangflowFileService.merge_ui_ingest_settings_into_tweaks(tweaks, settings)
