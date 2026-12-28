@@ -84,6 +84,12 @@ def register_public_v1_routes(app: FastAPI):
         methods=["DELETE"],
         tags=["public"],
     )
+    app.add_api_route(
+        "/v1/documents",
+        v1_documents.update_document_metadata_endpoint,
+        methods=["PATCH"],
+        tags=["public"],
+    )
 
     # Settings endpoints
     app.add_api_route(
