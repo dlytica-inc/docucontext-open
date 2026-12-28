@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from dependencies import require_llm_proxy_any_permission, require_llm_proxy_permission
 from observability.tracing import trace_context
+from services.agent_budget import bound_agent_run
 from services.langflow_llm_token_service import HOP_PURPOSE_CHAT
 from services.llm_gateway import LlmGatewayError, chat_completions, embeddings
 from services.model_catalog import (
@@ -140,6 +141,8 @@ async def chat_completions_endpoint(
     body = await _read_json_body(request)
     if isinstance(body, JSONResponse):
         return body
+    if getattr(request.state, "llm_hop_purpose", None) == HOP_PURPOSE_CHAT:
+        body = bound_agent_run(body)  # our own agent's runs only; an API caller's stay as sent
     try:
         # The provider call starts here even when streaming, so the label
         # covers it; the stream is only read after the block exits.
