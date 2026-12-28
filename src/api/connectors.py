@@ -2024,7 +2024,9 @@ async def connector_sync(
             # Explicit files selected (e.g., from file picker) - sync those specific files
             from .documents import _ensure_index_exists
 
-            if not body.replace_duplicates and file_infos:
+            # With filters asked for, files already indexed stay in: the task skips
+            # their content but adds them to those filters.
+            if not body.replace_duplicates and file_infos and not requested_filter_ids:
                 duplicate_check = await _classify_connector_duplicates(
                     connector=await connector_service.get_connector(
                         working_connection.connection_id
