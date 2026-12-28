@@ -9,7 +9,6 @@ answer from what it has.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
 from typing import Any
 
 from utils.logging_config import get_logger
@@ -66,7 +65,7 @@ def _shorten(text: str, tokens: int) -> str:
     return keep
 
 
-def bound_agent_run(body: Mapping[str, Any]) -> Mapping[str, Any]:
+def bound_agent_run(body: dict[str, Any]) -> dict[str, Any]:
     """The request to send: the same one, or a copy that asks for the answer."""
     messages = body.get("messages")
     if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
