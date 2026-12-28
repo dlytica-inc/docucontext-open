@@ -570,6 +570,8 @@ async def test_langflow_connector_processor_hash_unchanged_path_preserved(monkey
     assert file_task.status == TaskStatus.COMPLETED
     assert (file_task.result or {}).get("status") == "unchanged"
     processor.connector_service.langflow_service.upload_and_ingest_file.assert_not_called()
+    # Without it the file would count as done but never join the libraries asked for.
+    assert file_task.document_id == file_task.result["id"]
 
 
 # ---------------------------------------------------------------------------

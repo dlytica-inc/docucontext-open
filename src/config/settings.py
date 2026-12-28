@@ -74,6 +74,11 @@ OPENSEARCH_PORT = get_env_int("OPENSEARCH_PORT", 9200)
 OPENSEARCH_URL = f"https://{OPENSEARCH_HOST}:{OPENSEARCH_PORT}"
 _os_pool_maxsize = get_env_int("OPENSEARCH_POOL_MAXSIZE")
 OPENSEARCH_POOL_MAXSIZE: int = max(10 if _os_pool_maxsize is None else _os_pool_maxsize, 1)
+# The backend's own writer: one update can cover every chunk of a document, and for
+# a document of several hundred pages that outlasts the library's default of 10s.
+OPENSEARCH_WRITE_TIMEOUT_SECONDS: int = max(
+    get_env_int("OPENSEARCH_WRITE_TIMEOUT_SECONDS", 120) or 120, 1
+)
 
 # Optional: Langflow-specific OpenSearch endpoint
 LANGFLOW_OPENSEARCH_HOST = os.getenv("LANGFLOW_OPENSEARCH_HOST")
@@ -1376,6 +1381,7 @@ class AppClients:
                 ssl_assert_fingerprint=None,
                 http_auth=os_auth,
                 http_compress=True,
+                timeout=OPENSEARCH_WRITE_TIMEOUT_SECONDS,
                 pool_maxsize=OPENSEARCH_POOL_MAXSIZE,
             )
 

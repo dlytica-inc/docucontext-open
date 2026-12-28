@@ -1581,6 +1581,7 @@ class ConnectorFileProcessor(TaskProcessor):
 
                 if not renamed and await self.check_document_exists(file_hash, opensearch_client):
                     await self._reconcile_shared_owner(file_task.filename, shared)
+                    file_task.document_id = file_hash
                     file_task.status = TaskStatus.COMPLETED
                     file_task.result = {"status": "unchanged", "id": file_hash}
                     file_task.updated_at = time.time()
