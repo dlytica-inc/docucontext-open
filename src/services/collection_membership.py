@@ -155,12 +155,25 @@ def build_own_document_chunks_query(
     For the anonymous (no-auth) user, chunks indexed without an owner count as
     theirs too. So they do for a file the caller synced as ``shared``: those
     chunks have no owner, and only someone allowed to share gets that far.
+
+    ``document_id`` may be the id a connector gave the file: those chunks hold a
+    hash in ``document_id`` and the connector's id in ``connector_file_id``.
     """
     owner_clause = _owner_clause(user_id, shared)
     return {
         "bool": {
             "filter": [
-                {"term": {"document_id": document_id}},
+                {
+                    "bool": {
+                        "should": [
+                            {"term": {"document_id": document_id}},
+                            {"term": {"connector_file_id": document_id}},
+                            # Indexes made before the explicit mapping.
+                            {"term": {"connector_file_id.keyword": document_id}},
+                        ],
+                        "minimum_should_match": 1,
+                    }
+                },
                 owner_clause,
             ]
         }

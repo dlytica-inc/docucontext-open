@@ -332,7 +332,7 @@ async def test_stamp_labels_only_successful_files_owned_by_the_caller(monkeypatc
     await apply_collection_labels(_task(ok, dup, failed, no_doc), "user-1")
 
     stamped = [
-        call["body"]["query"]["bool"]["filter"][0]["term"]["document_id"]
+        call["body"]["query"]["bool"]["filter"][0]["bool"]["should"][0]["term"]["document_id"]
         for call in fake.update_by_query_calls
     ]
     assert stamped == ["doc-a", "doc-b"]
@@ -472,7 +472,7 @@ async def test_filename_duplicate_joins_through_the_callers_existing_document(mo
 
     assert ft.document_id == "doc-old"
     stamped = fake.update_by_query_calls[0]["body"]["query"]["bool"]["filter"][0]
-    assert stamped == {"term": {"document_id": "doc-old"}}
+    assert stamped["bool"]["should"][0] == {"term": {"document_id": "doc-old"}}
     assert ft.collection_labels_applied
 
 

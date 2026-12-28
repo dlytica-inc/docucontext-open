@@ -5,6 +5,8 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
+import jwt
+
 from config.settings import clients, get_embedding_model, get_index_name, get_openrag_config
 from observability.spans import trace_root, trace_span
 from services.search_cache import invalidate_corpus_caches
@@ -83,6 +85,60 @@ def _verification_client(fallback_client):
     JWKS lazily, so the first user-JWT queries after a cold start can 401).
     Falls back to the caller's client when the writer is unavailable."""
     return clients.opensearch if clients.opensearch is not None else fallback_client
+
+
+class _OwnDocumentsLookup:
+    """Searches the index as the platform, for one user's own and shared documents.
+
+    Stands in for the user's client once their JWT has expired. It is narrower
+    than what OpenSearch would show them (nothing shared with them by name), and
+    it can only search.
+    """
+
+    def __init__(self, writer, user_id: str):
+        self._writer = writer
+        self._user_id = user_id
+
+    async def search(self, *, body: dict | None = None, **kwargs):
+        from utils.opensearch_queries import build_owner_or_shared_filter
+
+        body = dict(body or {})
+        body["query"] = {
+            "bool": {
+                "must": [body.get("query") or {"match_all": {}}],
+                "filter": [build_owner_or_shared_filter(self._user_id)],
+            }
+        }
+        return await self._writer.search(body=body, **kwargs)
+
+    # The next pages of a search made above, so under the same limits.
+    async def scroll(self, **kwargs):
+        return await self._writer.scroll(**kwargs)
+
+    async def clear_scroll(self, **kwargs):
+        return await self._writer.clear_scroll(**kwargs)
+
+
+def _jwt_expired(jwt_token: str | None) -> bool:
+    """Whether the token says it has expired. Not a check of who sent it."""
+    try:
+        claims = jwt.decode(
+            (jwt_token or "").removeprefix("Bearer ").strip(), options={"verify_signature": False}
+        )
+        return float(claims["exp"]) <= time.time() + 30
+    except (jwt.PyJWTError, KeyError, TypeError, ValueError):
+        return False
+
+
+def _lookup_client(session_manager, user_id: str, jwt_token: str | None):
+    """The client a sync looks documents up with.
+
+    A sync of many files outlives the JWT it was started with. Every lookup would
+    then fail as "not indexed yet", and each file would be loaded again.
+    """
+    if _jwt_expired(jwt_token) and clients.opensearch is not None:
+        return _OwnDocumentsLookup(clients.opensearch, user_id)
+    return session_manager.get_user_opensearch_client(user_id, jwt_token)
 
 
 def resolve_shared_owner_fields(
@@ -1514,8 +1570,8 @@ class ConnectorFileProcessor(TaskProcessor):
             if not self.user_id:
                 raise ValueError("user_id not provided to ConnectorFileProcessor")
 
-            opensearch_client = self.document_service.session_manager.get_user_opensearch_client(
-                self.user_id, self.jwt_token
+            opensearch_client = _lookup_client(
+                self.document_service.session_manager, self.user_id, self.jwt_token
             )
 
             # Resolve once, up front: every owner-scoped step below (the
