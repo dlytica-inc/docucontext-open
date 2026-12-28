@@ -1,6 +1,7 @@
 """A chat run that keeps searching still ends in an answer."""
 
 import json
+from typing import Any
 
 import pytest
 
@@ -8,7 +9,7 @@ from services import agent_budget as ab
 
 
 def _run(rounds: int, size: int = 100, text: str = "x") -> dict:
-    messages = [
+    messages: list[dict[str, Any]] = [
         {"role": "system", "content": "Answer from the documents."},
         {"role": "user", "content": "What must the board do?"},
     ]
