@@ -120,6 +120,7 @@ class ChatService:
         owner_email: str = None,
         storage_user_id: str = None,
         can_upload_knowledge: bool = False,
+        overview: str | None = None,
     ):
         """Handle Langflow chat requests"""
         if not prompt:
@@ -290,6 +291,7 @@ class ChatService:
                 previous_response_id=previous_response_id,
                 conversation_id=conversation_id,
                 filter_id=filter_id,
+                overview=overview,
             )
         else:
             from agent import async_langflow_chat
@@ -303,6 +305,7 @@ class ChatService:
                 previous_response_id=previous_response_id,
                 conversation_id=conversation_id,
                 filter_id=filter_id,
+                overview=overview,
             )
             response_data = {"response": response_text}
             if response_id:

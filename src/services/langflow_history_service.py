@@ -10,6 +10,7 @@ from api.provider_validation import (
     sanitize_provider_error_content,
 )
 from config.settings import clients
+from services.library_overview import without_overview
 from utils.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -80,6 +81,8 @@ class LangflowHistoryService:
                 content = msg.get("text", "") or ""
                 sender = msg.get("sender")
                 is_user = sender == "User"
+                if is_user:
+                    content = without_overview(content)
 
                 # Detect error messages - explicit flag, Error: prefix, or provider failures
                 # (including raw JSON payloads that leak from upstream auth/rate-limit errors).
