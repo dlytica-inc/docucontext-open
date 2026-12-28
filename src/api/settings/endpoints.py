@@ -1697,20 +1697,18 @@ async def onboarding(
                 from config.settings import (
                     get_openrag_service_token,
                     get_opensearch_username,
+                    opensearch_service_uses_token,
                 )
                 from main import init_index
-                from utils.run_mode_utils import (
-                    get_run_mode,
-                    is_run_mode_on_prem,
-                    is_run_mode_saas,
-                )
+                from utils.run_mode_utils import get_run_mode
 
                 # Choose the admin identity for index/security setup, by run mode:
                 #   saas/on_prem -> platform service token (JWT); admin from its claim
-                #   oss          -> OpenSearch basic auth; OpenSearch username as admin
+                #   oss, or OPENRAG_OPENSEARCH_SERVICE_AUTH=basic -> OpenSearch basic auth;
+                #                   OpenSearch username as admin
                 # The matching client comes from the shared run-mode-aware helper.
                 admin_username = None
-                if is_run_mode_saas() or is_run_mode_on_prem():
+                if opensearch_service_uses_token():
                     service_token = get_openrag_service_token()
                     if not service_token:
                         raise RuntimeError(

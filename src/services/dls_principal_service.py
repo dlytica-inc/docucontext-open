@@ -266,14 +266,11 @@ class DLSPrincipalService:
                 get_openrag_service_token,
                 get_opensearch_password,
                 get_opensearch_username,
+                opensearch_service_uses_token,
             )
-            from utils.run_mode_utils import (
-                get_run_mode,
-                is_run_mode_on_prem,
-                is_run_mode_saas,
-            )
+            from utils.run_mode_utils import get_run_mode
 
-            if is_run_mode_saas() or is_run_mode_on_prem():
+            if opensearch_service_uses_token():
                 service_token = get_openrag_service_token()
                 if not service_token:
                     raise RuntimeError(
@@ -300,7 +297,7 @@ class DLSPrincipalService:
                     password,
                 )
                 logger.info(
-                    "DLS principal service: oss mode, using OpenSearch basic auth",
+                    f"DLS principal service: {get_run_mode()} mode, using OpenSearch basic auth",
                     admin_username=username,
                 )
 
