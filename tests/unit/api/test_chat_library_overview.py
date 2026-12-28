@@ -161,8 +161,19 @@ async def test_older_editions_are_listed_as_such_after_the_current_documents():
     assert "Directive 2080.pdf" not in current
     assert older.startswith('"Directive 2082.pdf": Directive 2080.pdf; Directive 2081.pdf\n')
     assert "Answer from the latest edition" in text
+    # An old edition can match only because it is in the language of the question.
+    assert "in the language of the latest edition" in text
 
 
 @pytest.mark.asyncio
 async def test_a_library_without_editions_gets_no_rule_about_them():
     assert "edition" not in await _overview(_found(), _files("a.pdf"))
+
+
+@pytest.mark.asyncio
+async def test_a_few_hundred_documents_with_long_names_are_all_listed():
+    names = [
+        f"Regulator department, circular number {i:03} about some subject [2026-01-01 abcdef].pdf"
+        for i in range(270)
+    ]
+    assert "not shown" not in await _overview(_found(), _files(*names))
