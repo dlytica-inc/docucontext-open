@@ -129,3 +129,37 @@ async def test_connector_service_hands_filter_ids_to_the_task():
     for name in ("sync_connector_files", "sync_specific_files"):
         params = inspect.signature(getattr(ConnectorService, name)).parameters
         assert params["filter_ids"].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def _chosen(**kwargs):
+    files = [{"id": "have-1", "name": "Have.pdf"}, {"id": "lack-1", "name": "Lack.pdf"}]
+    return ConnectorSyncBody(connection_id="conn-1", selected_files=files, **kwargs)
+
+
+async def _sync_chosen(body, service):
+    duplicates = AsyncMock(
+        return_value={
+            "duplicate_count": 1,
+            "duplicate_names": ["Have.pdf"],
+            "non_duplicate_files": [{"id": "lack-1", "name": "Lack.pdf"}],
+            "total_files": 2,
+        }
+    )
+    with (
+        patch("api.connectors._classify_connector_duplicates", new=duplicates),
+        patch("api.documents._ensure_index_exists", new=AsyncMock()),
+    ):
+        response = await _sync(body, service, AsyncMock(return_value=None))
+    assert response.status_code == 201
+    return service.sync_specific_files.await_args.args[2]
+
+
+@pytest.mark.asyncio
+async def test_a_chosen_file_that_is_already_indexed_still_joins_the_collection():
+    """Leaving it out here would index nothing new, but also never add it to the filter."""
+    assert await _sync_chosen(_chosen(filter_ids=["lib-1"]), _service()) == ["have-1", "lack-1"]
+
+
+@pytest.mark.asyncio
+async def test_without_a_collection_an_indexed_file_is_left_out_as_before():
+    assert await _sync_chosen(_chosen(), _service()) == ["lack-1"]
