@@ -355,3 +355,25 @@ async def test_langflow_ingest_embedding_calls_stay_ingest(monkeypatch, tracing_
     await v1_llm.embeddings_endpoint(request, user=_user())
 
     assert seen["generation_name"] == "embedding.ingest"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("purpose", "bounded"), [("chat", True), ("ingest", False), (None, False)])
+async def test_only_our_own_chat_runs_are_brought_to_an_answer(monkeypatch, purpose, bounded):
+    from services.agent_budget import MAX_ROUNDS
+
+    messages = [{"role": "user", "content": "q"}]
+    for i in range(MAX_ROUNDS):
+        messages += [
+            {"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}"}]},
+            {"role": "tool", "tool_call_id": f"c{i}", "content": "found"},
+        ]
+    gateway = AsyncMock(return_value={"choices": []})
+    monkeypatch.setattr(v1_llm, "chat_completions", gateway)
+    request = MagicMock()
+    request.json = AsyncMock(return_value={"model": "m", "messages": messages, "tools": [{}]})
+    request.state = SimpleNamespace(llm_hop_purpose=purpose, llm_hop_run_id=None)
+
+    await v1_llm.chat_completions_endpoint(request, user=_user())
+
+    assert (gateway.await_args.args[0].get("tool_choice") == "none") is bounded
