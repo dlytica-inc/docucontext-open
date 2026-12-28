@@ -20,12 +20,14 @@ from config.settings import DISABLE_CHAT_WITH_LANGFLOW
 from config.storage_mode import db_writes_enabled
 from dependencies import (
     get_chat_service,
+    get_file_service,
     get_knowledge_filter_service,
     get_rbac_service,
     get_session_manager,
     has_effective_permission,
     require_api_key_permission,
 )
+from services.library_overview import library_overview
 from session_manager import User
 from utils.logging_config import get_logger
 
@@ -145,6 +147,7 @@ async def chat_create_endpoint(
     user: User = Depends(require_api_key_permission("chat:use")),
     knowledge_filter_service=Depends(get_knowledge_filter_service),
     rbac=Depends(get_rbac_service),
+    file_service=Depends(get_file_service),
 ):
     """Send a chat message via Langflow. POST /v1/chat"""
     if response := _native_chat_storage_error():
@@ -183,6 +186,16 @@ async def chat_create_endpoint(
     set_search_limit(resolved_limit)
     set_score_threshold(resolved_score_threshold)
     set_auth_context(user_id, jwt_token)
+    # Later messages have it in the assistant's own memory of the chat.
+    overview = None
+    if body.filter_id and not body.chat_id:
+        overview = await library_overview(
+            body.filter_id,
+            knowledge_filter_service,
+            file_service,
+            user_id=user_id,
+            jwt_token=jwt_token,
+        )
     start = time.perf_counter()
 
     logger.info(
@@ -206,6 +219,7 @@ async def chat_create_endpoint(
             owner_email=user.email,
             storage_user_id=storage_user_id,
             can_upload_knowledge=can_upload_knowledge,
+            overview=overview,
         )
         logger.info(
             "[CHAT V1] Stream initialized",
@@ -235,6 +249,7 @@ async def chat_create_endpoint(
             owner_email=user.email,
             storage_user_id=storage_user_id,
             can_upload_knowledge=can_upload_knowledge,
+            overview=overview,
         )
         logger.info(
             "[CHAT V1] Request completed",

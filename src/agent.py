@@ -7,6 +7,7 @@ import anyio
 
 from config.config_manager import DEFAULT_SYSTEM_PROMPT
 from services.conversation_persistence_service import conversation_persistence
+from services.library_overview import with_overview
 from utils.langflow_utils import parse_knowledge_chunks, strip_untrusted_fence_recursive
 from utils.logging_config import get_logger
 
@@ -774,6 +775,7 @@ async def async_langflow_chat(
     conversation_id: str = None,
     store_conversation: bool = True,
     filter_id: str = None,
+    overview: str | None = None,
 ):
     logger.debug(
         "async_langflow_chat called",
@@ -808,7 +810,7 @@ async def async_langflow_chat(
 
     response_text, response_id, response_obj = await async_response(
         langflow_client,
-        prompt,
+        with_overview(prompt, overview),
         flow_id,
         extra_headers=extra_headers,
         previous_response_id=previous_response_id,
@@ -923,6 +925,7 @@ async def async_langflow_chat_stream(
     previous_response_id: str = None,
     conversation_id: str = None,
     filter_id: str = None,
+    overview: str | None = None,
 ):
     logger.debug(
         "async_langflow_chat_stream called",
@@ -1029,7 +1032,7 @@ async def async_langflow_chat_stream(
 
     upstream = async_stream(
         langflow_client,
-        prompt,
+        with_overview(prompt, overview),
         flow_id,
         extra_headers=extra_headers,
         previous_response_id=langflow_previous_response_id,
