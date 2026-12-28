@@ -19,7 +19,7 @@ from services.collection_membership import (
 )
 from services.search_service import _build_search_filter_clauses
 from session_manager import User
-from utils.opensearch_queries import build_filter_clauses
+from utils.opensearch_queries import build_filter_clauses, build_owner_or_shared_filter
 
 USER = User(user_id="user-1", email="u@example.com", name="User", jwt_token="Bearer tok")
 
@@ -423,6 +423,40 @@ async def test_label_write_matching_none_of_the_callers_chunks_warns(monkeypatch
     assert not ft.collection_labels_applied
     assert "collection_warning" in ft.result
     assert fake.filter_updates == []
+
+
+@pytest.mark.asyncio
+async def test_a_file_synced_as_shared_joins_its_filter(monkeypatch):
+    """A shared sync writes chunks without an owner; the filter it was asked for still gets them."""
+    fake = _FakeOpenSearch({"f1": {"query_data": _query_data()}})
+    _install(monkeypatch, fake)
+    shared, own = (
+        _file("a", TaskStatus.COMPLETED, "doc-a"),
+        _file("b", TaskStatus.COMPLETED, "doc-b"),
+    )
+    shared.shared = True
+
+    await apply_collection_labels(_task(shared, own), "user-1")
+
+    scopes = [c["body"]["query"]["bool"]["filter"][1] for c in fake.update_by_query_calls]
+    assert scopes == [build_owner_or_shared_filter("user-1"), {"term": {"owner": "user-1"}}]
+    assert shared.collection_labels_applied and own.collection_labels_applied
+
+
+@pytest.mark.parametrize(("asked", "marked"), [(True, True), (False, False), (None, False)])
+@pytest.mark.asyncio
+async def test_only_an_explicit_shared_sync_marks_its_files(asked, marked):
+    from models.processors import ConnectorFileProcessor
+
+    processor = ConnectorFileProcessor.__new__(ConnectorFileProcessor)
+    processor.shared = asked
+    processor.user_id = None
+    ft = _file("a", TaskStatus.PENDING)
+    try:
+        await processor.process_item(_task(ft), "a", ft)
+    except Exception:
+        pass  # stops at the missing connector; the mark is made before that
+    assert ft.shared is marked
 
 
 @pytest.mark.asyncio
