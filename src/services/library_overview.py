@@ -14,12 +14,14 @@ logger = get_logger(__name__)
 
 _START = "<<<LIBRARY_OVERVIEW>>>"
 _END = "<<<END_LIBRARY_OVERVIEW>>>"
-MAX_CHARS = 16_000
+MAX_CHARS = 28_000
 _MAX_NAME = 160
 _EDITIONS = (
     "Some documents above are older editions of a newer one. Passages of older editions turn up "
     "in searches too: look at the document name of each passage. Answer from the latest edition, "
-    "and search again with its name if only older ones came up. Use an older edition only when "
+    "and search again with its name if only older ones came up. An older one may come up only "
+    "because it is in the language of the question: then search in the language of the latest "
+    "edition, with the words it would use. Use an older edition only when "
     "the user asks about it, or when you find nothing in the latest; then say which edition it "
     "is and that a newer one exists. Always name the edition you answer from."
 )
