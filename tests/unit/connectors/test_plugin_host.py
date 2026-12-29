@@ -841,3 +841,48 @@ async def test_plugin_picker_compares_reported_etags_before_timestamps(
     assert nodes["edited"]["etag"] == '"v2"'
     assert nodes["edited"]["is_ingested"] and nodes["edited"]["is_stale"] is True
     assert nodes["touched"]["is_ingested"] and nodes["touched"]["is_stale"] is False
+
+
+def _with_catalogue(value):
+    return type("Demo", (), {"CONNECTOR_TYPE": "demo", "config_catalogue": classmethod(value)})
+
+
+def test_a_plugin_may_publish_what_it_offers_before_it_is_configured():
+    offered = {"sites": [{"id": "nrb", "name": "Nepal Rastra Bank", "sections": []}]}
+    assert registry.plugin_catalogue(_with_catalogue(lambda cls: offered)) == offered
+    assert registry.plugin_catalogue(type("Plain", (), {"CONNECTOR_TYPE": "plain"})) is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        lambda cls: ["not", "a", "mapping"],
+        lambda cls: {"when": object()},
+        lambda cls: {"big": "x" * 70_000},
+        lambda cls: 1 / 0,
+    ],
+    ids=["a list", "not JSON", "too large", "raises"],
+)
+def test_a_malformed_catalogue_offers_nothing_and_breaks_nothing(bad):
+    assert registry.plugin_catalogue(_with_catalogue(bad)) is None
+
+
+@pytest.mark.asyncio
+async def test_plugin_defaults_carries_the_catalogue_only_when_there_is_one(
+    installed_wheel, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("OPENRAG_CONNECTOR_PLUGINS", "installed_demo")
+    manager = ConnectionManager(str(tmp_path / "connections.json"))
+    user = User(user_id="alice", name="Alice", email="alice@example.com")
+    app = _plugin_app(manager, SimpleNamespace(), user)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        plain = await client.get("/connectors/installed_demo/plugin-defaults")
+        assert plain.status_code == 200 and "catalogue" not in plain.json()
+        cls = registry.get_plugin_connector_class("installed_demo")
+        monkeypatch.setattr(
+            cls, "config_catalogue", classmethod(lambda c: {"sites": ["a"]}), raising=False
+        )
+        offered = await client.get("/connectors/installed_demo/plugin-defaults")
+        assert offered.json()["catalogue"] == {"sites": ["a"]}

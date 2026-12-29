@@ -8,11 +8,13 @@ connector classes via this module instead of hard-coding imports/branches.
 """
 
 import inspect
+import json
 import re
 from importlib.metadata import entry_points
 from typing import Literal, TypedDict
 
 from config.settings import get_connector_plugin_allowlist
+from utils.logging_config import get_logger
 
 from .aws_s3 import S3Connector
 from .base import BaseConnector
@@ -20,6 +22,8 @@ from .google_drive import GoogleDriveConnector
 from .onedrive import OneDriveConnector
 from .sharepoint import SharePointConnector
 from .url import URLConnector
+
+_logger = get_logger(__name__)
 
 # Connector classes shipped with OSS. Enhancements retain their existing
 # best-effort loading behavior; customer wheels are a separate opt-in seam.
@@ -157,6 +161,36 @@ def plugin_config_fields(cls: type[BaseConnector]) -> list[PluginConfigField]:
         names.add(key)
         result.append({"name": key, "label": label, "type": kind, "required": required})
     return result
+
+
+#: A catalogue is a form aid, not a data channel: larger than this it is not sent.
+_CATALOGUE_LIMIT = 65536
+
+
+def plugin_catalogue(cls: type[BaseConnector]) -> dict | None:
+    """What a plug-in offers before it is configured, for the host's form to list.
+
+    Optional: a plug-in declares ``config_catalogue`` (a classmethod returning a JSON
+    mapping, for example the sites it knows and their sections). It is data for a screen,
+    never a secret and never per user. Anything malformed offers nothing, so a plug-in
+    cannot break the form that configures it.
+    """
+    source = getattr(cls, "config_catalogue", None)
+    if not callable(source):
+        return None
+    try:
+        offered = source()
+        text = json.dumps(offered)
+    except Exception as exc:  # noqa: BLE001 - a plug-in's own fault stays its own
+        _logger.warning(
+            "connector plugin catalogue not offered",
+            connector_type=getattr(cls, "CONNECTOR_TYPE", "?"),
+            error=type(exc).__name__,
+        )
+        return None
+    if not isinstance(offered, dict) or len(text) > _CATALOGUE_LIMIT:
+        return None
+    return json.loads(text)
 
 
 def get_plugin_connector_class(connector_type: str) -> type[BaseConnector] | None:
