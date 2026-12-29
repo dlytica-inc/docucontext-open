@@ -15,7 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.connectors import _connector_access_denied
 from connectors.connection_manager import ConnectionConfig
-from connectors.registry import get_plugin_connector_class, plugin_config_fields
+from connectors.registry import (
+    get_plugin_connector_class,
+    plugin_catalogue,
+    plugin_config_fields,
+)
 from dependencies import (
     get_connector_service,
     get_db_session,
@@ -190,7 +194,10 @@ async def plugin_defaults(
     connection = await _existing_connection(manager, connector_type, user.user_id, connection_id)
     fields = plugin_config_fields(cls)
     config = connection.config if connection else {}
+    catalogue = plugin_catalogue(cls)
     return {
+        # Only when the plug-in publishes one: what it offers before it is configured.
+        **({"catalogue": catalogue} if catalogue is not None else {}),
         "connector_type": connector_type,
         "description": cls.CONNECTOR_DESCRIPTION,
         "kind": cls.CONNECTOR_KIND,
