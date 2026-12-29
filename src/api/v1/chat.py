@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from api.files import validate_date_filter_bounds
 from api.v1._filter_resolution import merge_filter_overrides, resolve_filter_id
 from auth_context import set_auth_context, set_score_threshold, set_search_filters, set_search_limit
-from config.settings import DISABLE_CHAT_WITH_LANGFLOW
+from config.settings import DISABLE_CHAT_WITH_LANGFLOW, get_index_name
 from config.storage_mode import db_writes_enabled
 from dependencies import (
     get_chat_service,
@@ -27,6 +27,7 @@ from dependencies import (
     has_effective_permission,
     require_api_key_permission,
 )
+from services.cited_passages import name_cited_passages
 from services.library_overview import library_overview
 from session_manager import User
 from utils.logging_config import get_logger
@@ -250,6 +251,11 @@ async def chat_create_endpoint(
             storage_user_id=storage_user_id,
             can_upload_knowledge=can_upload_knowledge,
             overview=overview,
+        )
+        result["sources"] = await name_cited_passages(
+            result.get("sources") or [],
+            session_manager.get_user_opensearch_client(user, jwt_token),
+            get_index_name(),
         )
         logger.info(
             "[CHAT V1] Request completed",
