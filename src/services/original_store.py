@@ -173,6 +173,35 @@ class OriginalStore:
         )
         return True
 
+    async def delete(self, document_id: str) -> None:
+        """Remove a document's original. Removing one that is not there is not an error."""
+        key = self.key_for(document_id)
+        try:
+            await asyncio.to_thread(self.client.delete_object, Bucket=self.bucket, Key=key)
+        except Exception as error:
+            if not _is_missing(error):
+                raise
+        logger.info("Removed original", extra={"document_id": document_id, "bucket": self.bucket})
+
+    async def stored_documents(self) -> dict[str, float]:
+        """Every document id that has an original here, with the object's age in seconds."""
+        from datetime import UTC, datetime
+
+        head = f"{self.prefix}/" if self.prefix else ""
+
+        def walk() -> dict[str, float]:
+            now = datetime.now(UTC)
+            ages: dict[str, float] = {}
+            pages = self.client.get_paginator("list_objects_v2")
+            for page in pages.paginate(Bucket=self.bucket, Prefix=head):
+                for item in page.get("Contents") or []:
+                    parts = item["Key"][len(head) :].split("/")
+                    if len(parts) == 2 and parts[1] == OBJECT_NAME:
+                        ages[parts[0]] = (now - item["LastModified"]).total_seconds()
+            return ages
+
+        return await asyncio.to_thread(walk)
+
     async def get(self, document_id: str) -> StoredOriginal | None:
         key = self.key_for(document_id)
 
