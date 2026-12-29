@@ -9,6 +9,7 @@ from dependencies import (
     has_effective_permission,
     require_any_permission,
 )
+from services.original_cleanup import document_ids_for_filename, remove_originals_without_chunks
 from session_manager import User
 from utils.logging_config import get_logger
 
@@ -143,6 +144,10 @@ async def delete_documents_by_filename_core(
 
         if write_client is None:
             raise RuntimeError("Backend OpenSearch client is unavailable")
+        # Asked before the chunks go: afterwards nothing links the filename to its documents.
+        original_ids = await document_ids_for_filename(
+            write_client, index_name, normalized_filename
+        )
         deleted_count = await bulk_delete_document_ids(
             write_client,
             index=index_name,
@@ -164,6 +169,11 @@ async def delete_documents_by_filename_core(
                 },
                 404,
             )
+
+        try:
+            await remove_originals_without_chunks(write_client, index_name, original_ids)
+        except Exception as cleanup_error:
+            logger.warning("Original cleanup failed", error=str(cleanup_error))
 
         return (
             {
