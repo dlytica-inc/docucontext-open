@@ -107,6 +107,7 @@ from dependencies import (
 )
 from services import provider_error_log
 from services.docling_service import DoclingConfig, get_docling_preset_configs
+from services.library_access_service import is_library_access_managed
 from services.model_catalog import secret_field_keys
 from services.rbac_service import is_rbac_enforced
 from session_manager import User
@@ -394,6 +395,7 @@ async def get_settings(
             disable_langflow=openrag_config.disable_langflow,
             langflow_enabled=langflow_enabled,
             langflow_configurable=not is_langflow_env_disabled(),
+            library_access_managed=is_library_access_managed(),
         )
 
     except Exception:

@@ -320,6 +320,8 @@ class SettingsResponse(BaseModel):
     disable_langflow: bool = False
     langflow_enabled: bool = True
     langflow_configurable: bool = True
+    # Who reaches a library is decided by an outside service: hide sharing controls.
+    library_access_managed: bool = False
 
 
 class OnboardingResponse(BaseModel):

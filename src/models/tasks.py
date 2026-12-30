@@ -71,6 +71,9 @@ class FileTask:
     # Saved knowledge filters this file joins once its task completes
     # (services.collection_membership).
     filter_ids: tuple[str, ...] = ()
+    # Libraries the person could add to when the task was started. Only read when a
+    # library access service is configured.
+    contributable_filter_ids: frozenset[str] = frozenset()
     # Synced with an explicit shared flag: its chunks carry no owner, and it still
     # joins the filters it was asked for.
     shared: bool = False

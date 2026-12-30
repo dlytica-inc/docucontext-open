@@ -77,6 +77,10 @@ class KnowledgeFilterService:
         try:
             opensearch_client = self._write_client(user_id, jwt_token)
 
+            from services.collection_membership import ensure_access_fields_once
+
+            await ensure_access_fields_once(opensearch_client)
+
             # Index the knowledge filter document
             result = await opensearch_client.index(
                 index=KNOWLEDGE_FILTERS_INDEX_NAME,

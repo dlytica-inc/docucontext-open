@@ -7,12 +7,21 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
+from opensearchpy.exceptions import NotFoundError
+
+from services.library_access_service import (
+    LibraryAccessUnavailable,
+    get_library_access_service,
+    is_library_access_managed,
+)
 from services.search_cache import invalidate_user_spaces, invalidate_user_suggestions
 from session_manager import User
 from utils.group_acl import (
     acl_principal_label,
+    is_collection_principal,
     unique_acl_principal_labels,
     unique_acl_principals,
+    without_collection_principals,
 )
 from utils.logging_config import get_logger
 
@@ -47,6 +56,8 @@ class DLSPrincipalService:
         self._cache: dict[str, tuple[float, list[str]]] = {}
         self._last_principals: dict[str, frozenset[str]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        # Library principals now in each person's row.
+        self._library_principals: dict[str, frozenset[str]] = {}
 
     async def refresh_user_principals(
         self,
@@ -57,6 +68,9 @@ class DLSPrincipalService:
         """Resolve and persist current DLS principals for this request user."""
         if user is None or not user.user_id:
             return []
+
+        if is_library_access_managed():
+            return await self._refresh_with_libraries(user, group_roles=group_roles)
 
         if self.refresh_ttl_seconds <= 0:
             return await self._refresh_user_principals_uncached(user, group_roles=group_roles)
@@ -78,11 +92,61 @@ class DLSPrincipalService:
 
             return await self._refresh_user_principals_uncached(user, group_roles=group_roles)
 
+    async def _refresh_with_libraries(
+        self, user: User, *, group_roles: list[str] | None
+    ) -> list[str]:
+        """Refresh the row, and rewrite it at once when the person's libraries changed.
+
+        How long a library stays open after it was withdrawn is decided by the
+        library access cache alone, not by this service's own. Raises
+        LibraryAccessUnavailable when the row may still open one it should not.
+        """
+        # One lock per person: their sessions share the row.
+        lock = self._locks.setdefault(user.user_id, asyncio.Lock())
+        async with lock:
+            client = self._get_opensearch_client()
+            if client is None:
+                raise LibraryAccessUnavailable("OpenSearch client is unavailable")
+            grants = await get_library_access_service().grants_for(user, client)
+            wanted = frozenset(grants.principals)
+            cached = self._cache.get(self._refresh_cache_key(user, group_roles))
+            if (
+                cached
+                and cached[0] > time.monotonic()
+                and self._library_principals.get(user.user_id) == wanted
+            ):
+                return list(cached[1])
+
+            self._library_principals.pop(user.user_id, None)
+            principals = await self._refresh_user_principals_uncached(
+                user, group_roles=group_roles, library_principals=grants.principals
+            )
+            if self._library_principals.get(user.user_id) != wanted:
+                await self._require_no_more_than(client, user, wanted)
+            return principals
+
+    async def _require_no_more_than(self, client: Any, user: User, wanted: frozenset[str]) -> None:
+        """After a failed write: the old row may stay only if it opens nothing extra."""
+        try:
+            for user_name in self._opensearch_user_names(user):
+                try:
+                    row = await client.get(index=self.index_name, id=user_name)
+                except NotFoundError:
+                    continue
+                held = (row.get("_source") or {}).get("principals") or []
+                if any(is_collection_principal(p) and p not in wanted for p in held):
+                    raise LibraryAccessUnavailable("The person's library access is out of date")
+        except LibraryAccessUnavailable:
+            raise
+        except Exception as e:
+            raise LibraryAccessUnavailable("The person's library access is unknown") from e
+
     async def _refresh_user_principals_uncached(
         self,
         user: User,
         *,
         group_roles: list[str] | None,
+        library_principals: list[str] | None = None,
     ) -> list[str]:
         user_names = self._opensearch_user_names(user)
         if not user_names:
@@ -115,13 +179,14 @@ class DLSPrincipalService:
             include_group_roles=group_roles is None,
         )
         auth_principals = self._resolve_auth_user_principals(user)
-        principals = unique_acl_principals(
+        principals = without_collection_principals(
             [
                 *(group_roles or []),
                 *connector_principals,
                 *auth_principals,
             ]
         )
+        principals += library_principals or []
         principal_labels = unique_acl_principal_labels(
             [
                 *connector_labels,
@@ -147,6 +212,7 @@ class DLSPrincipalService:
                     },
                     refresh="wait_for",
                 )
+            self._library_principals[user.user_id] = frozenset(library_principals or [])
             self._cache_principals(user, group_roles, principals)
             self._drop_stale_suggestions(user, principals)
         except Exception as e:

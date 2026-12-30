@@ -268,6 +268,38 @@ class IngestionTimeoutError(Exception):
     pass
 
 
+def _contributable_filter_ids(user_id: str | None) -> frozenset[str]:
+    """Libraries the person may add to now, kept for a task that outlives the answer."""
+    from services.library_access_service import (
+        CONTRIBUTE,
+        get_library_access_service,
+        is_library_access_managed,
+    )
+
+    if not is_library_access_managed():
+        return frozenset()
+    return get_library_access_service().current_grants(user_id).at_least(CONTRIBUTE)
+
+
+async def _library_access_lost(user_id: str | None, file_task: FileTask) -> bool:
+    """Whether a retried file would join a library its uploader can no longer add to."""
+    from config.settings import clients
+    from services.library_access_service import (
+        CONTRIBUTE,
+        is_library_access_managed,
+        libraries_refused,
+    )
+
+    if not is_library_access_managed():
+        return False
+    file_task.contributable_filter_ids = _contributable_filter_ids(user_id)
+    if not file_task.filter_ids:
+        return False
+    return bool(
+        await libraries_refused(clients.opensearch, user_id, file_task.filter_ids, CONTRIBUTE)
+    )
+
+
 class TaskService:
     # Cleanup interval in seconds (2 hours)
     CLEANUP_INTERVAL_SECONDS = 2 * 60 * 60
@@ -650,6 +682,8 @@ class TaskService:
         store_user_id = user_id or AnonymousUser().user_id
         task_id = existing_task_id or str(uuid.uuid4())
 
+        contributable = _contributable_filter_ids(user_id)
+
         # Create file tasks with original filenames if provided
         normalized_originals = (
             {str(k): v for k, v in original_filenames.items()} if original_filenames else {}
@@ -659,6 +693,7 @@ class TaskService:
                 file_path=str(item),
                 filename=normalized_originals.get(str(item), os.path.basename(str(item))),
                 filter_ids=tuple(filter_ids or ()),
+                contributable_filter_ids=contributable,
             )
             for item in items
         }
@@ -1327,6 +1362,16 @@ class TaskService:
                             "file_path": file_path,
                             "filename": file_task.filename,
                             "reason": "source_file_missing",
+                        }
+                    )
+                    continue
+
+                if await _library_access_lost(user_id, file_task):
+                    skipped.append(
+                        {
+                            "file_path": file_path,
+                            "filename": file_task.filename,
+                            "reason": "library_access_lost",
                         }
                     )
                     continue

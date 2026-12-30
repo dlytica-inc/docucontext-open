@@ -9,6 +9,10 @@ import uuid
 from collections.abc import Iterable
 from typing import Any
 
+# ``collection:<filter id>``: the label of a library's documents, and the principal
+# that lets a person read them.
+COLLECTION_PRINCIPAL_PREFIX = "collection:"
+
 _SAFE_COMPONENT_RE = re.compile(r"^[a-z0-9_-]+$")
 
 
@@ -93,6 +97,19 @@ def unique_acl_principals(principals: Iterable[object]) -> list[str]:
             seen.add(value)
             unique.append(value)
     return unique
+
+
+def is_collection_principal(principal: object) -> bool:
+    return str(principal or "").strip().startswith(COLLECTION_PRINCIPAL_PREFIX)
+
+
+def without_collection_principals(principals: Iterable[object]) -> list[str]:
+    """Principals from outside, unique, without any that would open a library.
+
+    Only the engine gives those out (see services.library_access_service), so a
+    connector or an ingest request must never be able to name one.
+    """
+    return [p for p in unique_acl_principals(principals) if not is_collection_principal(p)]
 
 
 def acl_principal_label(

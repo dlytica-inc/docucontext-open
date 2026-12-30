@@ -15,6 +15,9 @@ from api.v1 import (
     knowledge_filters as v1_knowledge_filters,
 )
 from api.v1 import (
+    library_access as v1_library_access,
+)
+from api.v1 import (
     llm as v1_llm,
 )
 from api.v1 import (
@@ -211,6 +214,14 @@ def register_public_v1_routes(app: FastAPI):
             methods=["GET"],
             tags=["public"],
         )
+
+    # Library access backfill (administrators)
+    app.add_api_route(
+        "/v1/library-access/backfill",
+        v1_library_access.backfill_endpoint,
+        methods=["POST"],
+        tags=["public"],
+    )
 
     # Files get_all endpoint
     app.add_api_route(

@@ -1,0 +1,84 @@
+---
+title: Manage library access from outside
+slug: /library-access
+---
+
+A _library_ is a [knowledge filter](/knowledge-filters) used as a collection: documents join it when they are ingested with its `filter_ids`.
+By default, sharing a knowledge filter shares the filter only. Each person still sees the documents that they own, that have no owner, or that a connector's permissions open to them.
+
+If you already have a service that decides who may open what, OpenRAG can ask it which libraries a signed-in person reaches, and enforce the answer with OpenSearch document-level security.
+Search, chat, file lists, originals, and the `/v1` API all follow it.
+
+If `OPENRAG_LIBRARY_ACCESS_URL` isn't set, nothing on this page applies.
+
+## Settings
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `OPENRAG_LIBRARY_ACCESS_URL` | Not set | Address of the library access service. |
+| `OPENRAG_LIBRARY_ACCESS_CACHE_TTL` | `60` | Seconds that an answer is reused. `0` asks on every request, and values over `300` count as `300`. |
+| `OPENRAG_LIBRARY_ACCESS_TIMEOUT` | `3` | Seconds to wait for an answer. |
+| `OPENRAG_LIBRARY_ACCESS_DEFAULT_ROLE` | Not set | `developer`, `user`, or `viewer`. With role-based access control on, the role of a person whose token has no OpenRAG role, provided that the service answered `200` for them. `admin` is refused. |
+
+## What the service answers
+
+OpenRAG sends `GET` to the address with the person's own token as `Authorization: Bearer <token>`. The expected answer is:
+
+```json
+{"libraries": {"Policies": "read", "Contracts": "contribute"}, "all_libraries": null}
+```
+
+`libraries` maps the exact name of a library to a level. `"all_libraries": "manage"` gives every library.
+
+| Level | Allows |
+|-------|--------|
+| `read` | Find, open, and ask about the documents. |
+| `contribute` | Also add documents, and correct the details of your own. |
+| `manage` | Also change or delete the library, and delete anyone's documents in it. |
+
+These levels come on top of the person's OpenRAG role, which must allow the action too.
+
+`401` and `403` mean no access. So does anything else that isn't a sound `200`: an outage closes libraries, it never opens them. OpenRAG asks again five seconds after a failure.
+
+A name that no library has, or that two libraries share, opens nothing and is logged. With the service set, a second library of the same name is refused.
+If you rename a library, rename it in the service too.
+
+## How soon a change applies
+
+A person who loses a library loses it on their first request after `OPENRAG_LIBRARY_ACCESS_CACHE_TTL` has passed: 60 seconds by default, and never more than 5 minutes. `OPENRAG_DLS_PRINCIPAL_REFRESH_TTL` doesn't extend this.
+If OpenRAG can't update what the person may see, it answers `503` rather than use the old access.
+
+An answer that has started is finished, and an ingestion task keeps the access that it started with.
+Past conversations keep the text that was quoted in them.
+Someone who queries OpenSearch directly with their own token keeps the access from their last OpenRAG request.
+
+## What the service does not decide
+
+* **Owners.** Whoever owns a library or a document always reaches it. A machine client can therefore create, fill, and delete its own libraries even when the service doesn't know it.
+* **Documents without an owner** are visible to everyone who is signed in, whatever library they are in. See [Prepare existing libraries](#backfill).
+* **Connector permissions** still open a document to the people who can open it at its source, and people named in an upload's `allowed_users` setting can still open that document.
+* **API keys** have no token to send. They reach what their owner owns, plus the libraries in the last answer for that person while it is still valid.
+
+Sharing lists of a library (`allowedUsers` and `allowedGroups`) can't be changed while the service is set. Sending them unchanged is accepted. People already on a list still see the library's name, but not its documents.
+
+`GET /settings` returns `library_access_managed: true`, so that an interface can hide its sharing controls.
+
+## Prepare existing libraries {#backfill}
+
+Documents and libraries carry a label that opens them to the people the service names. New ones get it by themselves.
+For libraries from an earlier release, an administrator runs the backfill once. It only counts unless `dry_run` is `false`, and is safe to repeat:
+
+```bash
+curl -X POST "$OPENRAG_URL/v1/library-access/backfill" \
+  -H "X-API-Key: $OPENRAG_API_KEY" -H "Content-Type: application/json" \
+  -d '{"dry_run": false}'
+```
+
+The counts include `chunks_without_owner`. To close such a library, give its ownerless documents an owner. This is never done by default, takes one library at a time, and needs `OPENRAG_RBAC_ENFORCE=true`:
+
+```bash
+  -d '{"dry_run": false, "library": "Policies", "assign_owner": "<user id>"}'
+```
+
+The owner reaches these documents from then on, whatever the service says. Use the id of the account that maintains the library.
+Syncing a connector with **Make documents available to all users** creates documents without an owner again.

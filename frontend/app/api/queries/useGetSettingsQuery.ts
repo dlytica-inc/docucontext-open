@@ -114,6 +114,7 @@ export interface Settings {
   langflow_port?: string | number | null;
   langflow_enabled?: boolean;
   langflow_configurable?: boolean;
+  library_access_managed?: boolean;
 }
 
 export async function getSettings(): Promise<Settings> {

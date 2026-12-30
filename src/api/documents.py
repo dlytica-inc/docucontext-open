@@ -61,10 +61,21 @@ async def delete_documents_by_filename_core(
     try:
         index_name = get_index_name()
         from config.settings import clients
+        from services.library_access_service import is_library_access_managed
 
         write_client = clients.opensearch
+        in_closed_library = False
 
-        if can_delete_own and can_delete_anonymous:
+        if is_library_access_managed() and (can_delete_own or can_delete_anonymous):
+            document_ids, in_closed_library = await _deletable_with_libraries(
+                write_client,
+                index_name,
+                normalized_filename,
+                user_id,
+                own=can_delete_own,
+                ownerless=can_delete_anonymous,
+            )
+        elif can_delete_own and can_delete_anonymous:
             if write_client is None:
                 raise RuntimeError("Backend OpenSearch client is unavailable")
             document_ids = await collect_visible_document_ids(
@@ -100,6 +111,18 @@ async def delete_documents_by_filename_core(
             )
 
         if not document_ids:
+            if in_closed_library:
+                return (
+                    {
+                        "success": False,
+                        "deleted_chunks": 0,
+                        "filename": normalized_filename,
+                        "message": None,
+                        "error": "Access denied: deleting this document needs permission to "
+                        "manage the library it is in",
+                    },
+                    403,
+                )
             if can_delete_anonymous:
                 return (
                     {
@@ -111,6 +134,7 @@ async def delete_documents_by_filename_core(
                     },
                     404,
                 )
+            opensearch_client = session_manager.get_user_opensearch_client(user_id, jwt_token)
             visible_check = await opensearch_client.search(
                 index=index_name,
                 body={
@@ -210,6 +234,55 @@ async def delete_documents_by_filename_core(
             },
             status_code,
         )
+
+
+async def _deletable_with_libraries(
+    client, index: str, filename: str, user_id: str, *, own: bool, ownerless: bool
+) -> tuple[list[str], bool]:
+    """Chunk ids the person may delete when library access is managed outside.
+
+    That is what they could delete before, plus everything in the libraries they
+    manage, minus what is also in a library they do not manage. The second value
+    says whether something was left out for that reason.
+    """
+    from services.library_access_service import (
+        MANAGE,
+        collection_ids,
+        get_library_access_service,
+        libraries_refused,
+    )
+    from utils.group_acl import COLLECTION_PRINCIPAL_PREFIX
+    from utils.opensearch_delete import collect_visible_document_ids
+
+    if client is None:
+        raise RuntimeError("Backend OpenSearch client is unavailable")
+
+    def labels(ids) -> dict:
+        return {"terms": {"labels": [f"{COLLECTION_PRINCIPAL_PREFIX}{i}" for i in sorted(ids)]}}
+
+    reach: list[dict] = []
+    if own:
+        reach.append({"term": {"owner": user_id}})
+    if ownerless:
+        reach.append({"bool": {"must_not": {"exists": {"field": "owner"}}}})
+    managed = get_library_access_service().current_grants(user_id).at_least(MANAGE)
+    if managed:
+        reach.append(labels(managed))
+    query: dict = {
+        "bool": {
+            "filter": [
+                {"term": {"filename": filename}},
+                {"bool": {"should": reach, "minimum_should_match": 1}},
+            ]
+        }
+    }
+    refused = await libraries_refused(
+        client, user_id, await collection_ids(client, index, query), MANAGE
+    )
+    if refused:
+        query["bool"]["must_not"] = [labels(refused)]
+    ids = await collect_visible_document_ids(client, index=index, query=query)
+    return ids, bool(refused)
 
 
 async def _ensure_index_exists(jwt_token: str = None):

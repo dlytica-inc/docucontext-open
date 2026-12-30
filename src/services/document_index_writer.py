@@ -17,7 +17,7 @@ from typing import Any
 from services.search_cache import invalidate_corpus_caches
 from utils.embedding_fields import ensure_embedding_field_exists, get_embedding_space_id
 from utils.embeddings import create_index_body
-from utils.group_acl import unique_acl_principal_labels, unique_acl_principals
+from utils.group_acl import unique_acl_principal_labels, without_collection_principals
 from utils.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -282,7 +282,7 @@ class DocumentIndexWriter:
             "source_url": context.source_url or metadata.get("source_url") or "",
             "allowed_users": list(context.allowed_users),
             "allowed_groups": list(context.allowed_groups),
-            "allowed_principals": unique_acl_principals(context.allowed_principals),
+            "allowed_principals": without_collection_principals(context.allowed_principals),
             "allowed_principal_labels": unique_acl_principal_labels(
                 context.allowed_principal_labels
             ),

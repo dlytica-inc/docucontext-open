@@ -771,6 +771,40 @@ GROUP_ACL_CACHE_TTL_SECONDS = get_env_int("OPENRAG_GROUP_ACL_CACHE_TTL", 0)
 # stale for up to this many seconds; set to 0 for strict per-request refresh.
 DLS_PRINCIPAL_REFRESH_TTL_SECONDS = get_env_int("OPENRAG_DLS_PRINCIPAL_REFRESH_TTL", 60)
 
+# ── Library access service ──────────────────────────────────────
+# Read per call, like the JWT role settings above.
+
+LIBRARY_ACCESS_MAX_CACHE_TTL_SECONDS = 300
+_LIBRARY_ACCESS_DEFAULT_ROLES = ("developer", "user", "viewer")
+
+
+def get_library_access_url() -> str:
+    """Service that says which libraries a signed-in person reaches; empty = not used."""
+    return os.getenv("OPENRAG_LIBRARY_ACCESS_URL", "").strip()
+
+
+def get_library_access_timeout_seconds() -> float:
+    return max(float(get_env_int("OPENRAG_LIBRARY_ACCESS_TIMEOUT", 3)), 1.0)
+
+
+def get_library_access_cache_ttl_seconds() -> int:
+    """How long an answer is used. Capped: it is how long a withdrawn library stays open."""
+    ttl = get_env_int("OPENRAG_LIBRARY_ACCESS_CACHE_TTL", 60)
+    return min(max(ttl, 0), LIBRARY_ACCESS_MAX_CACHE_TTL_SECONDS)
+
+
+def get_library_access_default_role() -> str:
+    """Role for a person whose token has none, once the service has answered for them."""
+    role = os.getenv("OPENRAG_LIBRARY_ACCESS_DEFAULT_ROLE", "").strip().lower()
+    if role and role not in _LIBRARY_ACCESS_DEFAULT_ROLES:
+        logger.error(
+            "OPENRAG_LIBRARY_ACCESS_DEFAULT_ROLE is ignored: it must be developer, user or viewer",
+            value=role,
+        )
+        return ""
+    return role
+
+
 ACL_PRINCIPAL_LABELS_MAPPING = {
     "type": "object",
     "properties": {

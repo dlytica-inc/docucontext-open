@@ -16,6 +16,16 @@ from dependencies import (
     get_session_manager,
     require_permission,
 )
+from services.collection_membership import with_own_principal
+from services.library_access_service import (
+    MANAGE,
+    MANAGED_ELSEWHERE,
+    is_collection,
+    is_library_access_managed,
+    libraries_changed,
+    may,
+    name_is_taken,
+)
 from session_manager import User
 from utils.logging_config import get_logger
 
@@ -178,6 +188,21 @@ class SubscribeBody(BaseModel):
     notification_config: dict | None = None
 
 
+def _forbidden(message: str) -> JSONResponse:
+    return JSONResponse({"success": False, "error": message}, status_code=403)
+
+
+async def _name_conflict(name: str, filter_id: str) -> JSONResponse | None:
+    """Access is given by name, so a second library of that name would close both."""
+    from config.settings import clients
+
+    if clients.opensearch is None or not await name_is_taken(clients.opensearch, name, filter_id):
+        return None
+    return JSONResponse(
+        {"success": False, "error": "Another library has this name"}, status_code=409
+    )
+
+
 async def create_knowledge_filter(
     body: CreateFilterBody,
     knowledge_filter_service=Depends(get_knowledge_filter_service),
@@ -200,6 +225,11 @@ async def create_knowledge_filter(
     jwt_token = user.jwt_token
 
     filter_id = str(uuid.uuid4())
+    if is_library_access_managed():
+        if body.allowedUsers or body.allowedGroups:
+            return _forbidden(MANAGED_ELSEWHERE)
+        if conflict := await _name_conflict(body.name, filter_id):
+            return conflict
     filter_doc = {
         "id": filter_id,
         "name": body.name,
@@ -208,6 +238,7 @@ async def create_knowledge_filter(
         "owner": user.user_id,
         "allowed_users": body.allowedUsers,
         "allowed_groups": body.allowedGroups,
+        "allowed_principals": with_own_principal(filter_id),
         "created_at": datetime.now(UTC).isoformat(),
         "updated_at": datetime.now(UTC).isoformat(),
     }
@@ -217,6 +248,7 @@ async def create_knowledge_filter(
     )
 
     if result.get("success"):
+        libraries_changed()
         return JSONResponse(result, status_code=201)
     return _error_response(result)
 
@@ -282,6 +314,23 @@ async def update_knowledge_filter(
         logger.error("Failed to normalize query_data", exc_info=True)
         return JSONResponse({"error": "Invalid queryData format"}, status_code=400)
 
+    if is_library_access_managed():
+        if not may(user.user_id, filter_id, existing_filter, MANAGE):
+            return _forbidden("Changing this library needs permission to manage it")
+        for asked, key in (
+            (body.allowedUsers, "allowed_users"),
+            (body.allowedGroups, "allowed_groups"),
+        ):
+            if asked is not None and set(asked) != set(existing_filter.get(key) or []):
+                return _forbidden(MANAGED_ELSEWHERE)
+        name = body.name if body.name is not None else existing_filter.get("name") or ""
+        becomes_library = is_collection(
+            filter_id, {"query_data": normalized_query_data}
+        ) and not is_collection(filter_id, existing_filter)
+        if name != existing_filter.get("name") or becomes_library:
+            if conflict := await _name_conflict(name, filter_id):
+                return conflict
+
     delete_result = await knowledge_filter_service.delete_knowledge_filter(
         filter_id, user_id=user.user_id, jwt_token=jwt_token
     )
@@ -304,6 +353,9 @@ async def update_knowledge_filter(
         "allowed_groups": body.allowedGroups
         if body.allowedGroups is not None
         else existing_filter.get("allowed_groups", []),
+        "allowed_principals": with_own_principal(
+            filter_id, existing_filter.get("allowed_principals")
+        ),
         "created_at": existing_filter["created_at"],
         "updated_at": datetime.now(UTC).isoformat(),
     }
@@ -312,6 +364,7 @@ async def update_knowledge_filter(
         updated_filter, user_id=user.user_id, jwt_token=jwt_token
     )
 
+    libraries_changed()
     if result.get("success"):
         return JSONResponse(result, status_code=200)
     return _error_response(result)
@@ -325,11 +378,20 @@ async def delete_knowledge_filter(
 ):
     """Delete a knowledge filter"""
     jwt_token = user.jwt_token
+    if is_library_access_managed():
+        existing = await knowledge_filter_service.get_knowledge_filter(
+            filter_id, user_id=user.user_id, jwt_token=jwt_token
+        )
+        if not existing.get("success"):
+            return _error_response(existing)
+        if not may(user.user_id, filter_id, existing["filter"], MANAGE):
+            return _forbidden("Deleting this library needs permission to manage it")
     result = await knowledge_filter_service.delete_knowledge_filter(
         filter_id, user_id=user.user_id, jwt_token=jwt_token
     )
 
     if result.get("success"):
+        libraries_changed()
         return JSONResponse(result, status_code=200)
     return _error_response(result)
 

@@ -13,9 +13,27 @@ from typing import Any
 from config.settings import get_index_name
 from services.search_cache import invalidate_corpus_caches
 from src.connectors.base import DocumentACL
+from utils.group_acl import without_collection_principals
 from utils.logging_config import get_logger
 
 logger = get_logger(__name__)
+
+# A source's ACL says nothing about libraries: the document stays in the ones it joined.
+_SET_ACL_SCRIPT = """
+    def principals = new ArrayList(params.allowed_principals);
+    if (ctx._source.allowed_principals instanceof List) {
+        for (def principal : ctx._source.allowed_principals) {
+            if (principal != null && principal.toString().startsWith('collection:')
+                    && !principals.contains(principal)) {
+                principals.add(principal);
+            }
+        }
+    }
+    ctx._source.allowed_users = params.allowed_users;
+    ctx._source.allowed_groups = params.allowed_groups;
+    ctx._source.allowed_principals = principals;
+    ctx._source.allowed_principal_labels = params.allowed_principal_labels;
+"""
 
 
 def _sorted_principal_labels(labels: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -30,7 +48,7 @@ def compute_acl_hash(acl: DocumentACL) -> str:
     acl_data = {
         "allowed_users": sorted(acl.allowed_users),
         "allowed_groups": sorted(acl.allowed_groups),
-        "allowed_principals": sorted(acl.allowed_principals),
+        "allowed_principals": sorted(without_collection_principals(acl.allowed_principals)),
         "allowed_principal_labels": _sorted_principal_labels(acl.allowed_principal_labels),
     }
     return hashlib.sha256(json.dumps(acl_data, sort_keys=True).encode()).hexdigest()
@@ -142,16 +160,11 @@ async def update_document_acl(
             body={
                 "query": _build_id_query(document_id, id_fields),
                 "script": {
-                    "source": """
-                        ctx._source.allowed_users = params.allowed_users;
-                        ctx._source.allowed_groups = params.allowed_groups;
-                        ctx._source.allowed_principals = params.allowed_principals;
-                        ctx._source.allowed_principal_labels = params.allowed_principal_labels;
-                    """,
+                    "source": _SET_ACL_SCRIPT,
                     "params": {
                         "allowed_users": acl.allowed_users,
                         "allowed_groups": acl.allowed_groups,
-                        "allowed_principals": acl.allowed_principals,
+                        "allowed_principals": without_collection_principals(acl.allowed_principals),
                         "allowed_principal_labels": acl.allowed_principal_labels,
                     },
                 },
@@ -208,16 +221,11 @@ async def batch_update_acls(
             body={
                 "query": _build_id_query(doc_id, id_fields),
                 "script": {
-                    "source": """
-                        ctx._source.allowed_users = params.allowed_users;
-                        ctx._source.allowed_groups = params.allowed_groups;
-                        ctx._source.allowed_principals = params.allowed_principals;
-                        ctx._source.allowed_principal_labels = params.allowed_principal_labels;
-                    """,
+                    "source": _SET_ACL_SCRIPT,
                     "params": {
                         "allowed_users": acl.allowed_users,
                         "allowed_groups": acl.allowed_groups,
-                        "allowed_principals": acl.allowed_principals,
+                        "allowed_principals": without_collection_principals(acl.allowed_principals),
                         "allowed_principal_labels": acl.allowed_principal_labels,
                     },
                 },
