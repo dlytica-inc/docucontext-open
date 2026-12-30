@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi.responses import JSONResponse
 
 from models.tasks import TaskStatus
+from utils.group_acl import COLLECTION_PRINCIPAL_PREFIX
 from utils.logging_config import get_logger
 
 if TYPE_CHECKING:
@@ -27,7 +28,7 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-COLLECTION_LABEL_PREFIX = "collection:"
+COLLECTION_LABEL_PREFIX = COLLECTION_PRINCIPAL_PREFIX
 LABELS_FIELD = "labels"
 KNOWLEDGE_FILTERS_INDEX = "knowledge_filters"
 FILTER_EDIT_PERMISSION = "kf:edit:own"
@@ -36,21 +37,25 @@ _ANONYMOUS_USER_IDS = (None, "", "anonymous")
 # Attempts for a write that can lose a race with another writer.
 _MAX_WRITE_ATTEMPTS = 3
 
-# Appends each label the chunk does not already carry. Idempotent, so a retried
-# task can run it again safely.
+# Appends each label the chunk does not already carry, to ``labels`` and to
+# ``allowed_principals``: there it lets those in who hold it as a principal, which
+# is nobody unless a library access service says so. Idempotent, so a retried task
+# can run it again safely.
 _ADD_LABELS_SCRIPT = """
-if (ctx._source.labels == null) {
-    ctx._source.labels = new ArrayList();
-} else if (!(ctx._source.labels instanceof List)) {
-    def existing = ctx._source.labels;
-    ctx._source.labels = new ArrayList();
-    ctx._source.labels.add(existing);
-}
 boolean changed = false;
-for (def label : params.labels) {
-    if (!ctx._source.labels.contains(label)) {
-        ctx._source.labels.add(label);
-        changed = true;
+for (def field : ['labels', 'allowed_principals']) {
+    if (ctx._source[field] == null) {
+        ctx._source[field] = new ArrayList();
+    } else if (!(ctx._source[field] instanceof List)) {
+        def existing = ctx._source[field];
+        ctx._source[field] = new ArrayList();
+        ctx._source[field].add(existing);
+    }
+    for (def label : params.labels) {
+        if (!ctx._source[field].contains(label)) {
+            ctx._source[field].add(label);
+            changed = true;
+        }
     }
 }
 if (!changed) {
@@ -62,6 +67,14 @@ if (!changed) {
 def collection_label(filter_id: str) -> str:
     """The label that marks a chunk as a member of ``filter_id``."""
     return f"{COLLECTION_LABEL_PREFIX}{filter_id}"
+
+
+def with_own_principal(filter_id: str, principals: Any = None) -> list[str]:
+    """A filter's principals: the ones it has, and its own library's but no other's."""
+    from utils.group_acl import without_collection_principals
+
+    kept = principals if isinstance(principals, list) else []
+    return [*without_collection_principals(kept), collection_label(filter_id)]
 
 
 def normalize_filter_ids(raw: Iterable[Any] | None) -> list[str]:
@@ -97,6 +110,13 @@ async def validate_ingest_filter_ids(
         return None
 
     from auth.permission_dependencies import has_effective_permission
+    from services.library_access_service import (
+        CONTRIBUTE,
+        is_collection,
+        is_library_access_managed,
+        may,
+        name_is_taken,
+    )
 
     if not await has_effective_permission(request, user, rbac, FILTER_EDIT_PERMISSION):
         return JSONResponse(
@@ -116,7 +136,25 @@ async def validate_ingest_filter_ids(
                 {"error": f"Knowledge filter {filter_id} not found", "filter_id": filter_id},
                 status_code=404,
             )
-        scoped_by = filter_scope(result.get("filter") or {})
+        filter_doc = result.get("filter") or {}
+        if is_library_access_managed():
+            if not may(user.user_id, filter_id, filter_doc, CONTRIBUTE):
+                return JSONResponse(
+                    {
+                        "error": "You can open this library but not add documents to it",
+                        "filter_id": filter_id,
+                    },
+                    status_code=403,
+                )
+            # Its first document makes this filter a library.
+            if not is_collection(filter_id, filter_doc) and await name_is_taken(
+                _admin_client(), filter_doc.get("name") or "", filter_id
+            ):
+                return JSONResponse(
+                    {"error": "Another library has this name", "filter_id": filter_id},
+                    status_code=409,
+                )
+        scoped_by = filter_scope(filter_doc)
         if scoped_by:
             return JSONResponse(
                 {
@@ -131,6 +169,14 @@ async def validate_ingest_filter_ids(
                 status_code=400,
             )
     return None
+
+
+def _admin_client() -> Any:
+    from config.settings import clients
+
+    if clients.opensearch is None:
+        raise RuntimeError("Backend OpenSearch client is unavailable")
+    return clients.opensearch
 
 
 def filter_scope(filter_doc: dict) -> list[str]:
@@ -199,14 +245,31 @@ def _own_filename_query(filename: str, user_id: str | None, shared: bool = False
     return {"bool": {"filter": [{"terms": {"filename": names}}, owner_clause]}}
 
 
-async def carry_over_memberships(file_task: FileTask, filename: str, user_id: str | None) -> None:
+async def carry_over_memberships(
+    file_task: FileTask,
+    filename: str,
+    user_id: str | None,
+    *,
+    includes_ownerless: bool = False,
+) -> None:
     """Before a replace deletes a file's chunks, keep the filters they belonged to.
 
     The new chunks are labeled when the task completes, from
     ``file_task.filter_ids``, so the old memberships are merged in there.
+
+    With a library access service, replacing changes what is in those libraries:
+    raises LibraryAccessDenied when the person can no longer add to one of them.
+    ``includes_ownerless`` says that the replace will delete ownerless chunks too.
     """
     from config.settings import clients, get_index_name
+    from services.library_access_service import (
+        CONTRIBUTE,
+        LibraryAccessDenied,
+        is_library_access_managed,
+        libraries_refused,
+    )
 
+    managed = is_library_access_managed()
     if clients.opensearch is None:
         return
     try:
@@ -214,7 +277,9 @@ async def carry_over_memberships(file_task: FileTask, filename: str, user_id: st
             index=get_index_name(),
             body={
                 "size": 0,
-                "query": _own_filename_query(filename, user_id, file_task.shared),
+                "query": _own_filename_query(
+                    filename, user_id, file_task.shared or (managed and includes_ownerless)
+                ),
                 "aggs": {
                     "labels": {
                         "terms": {
@@ -232,6 +297,8 @@ async def carry_over_memberships(file_task: FileTask, filename: str, user_id: st
             filename=filename,
             error=str(e),
         )
+        if managed:
+            raise
         # The processor overwrites file_task.result when the file finishes, so
         # the warning is added at completion, in apply_collection_labels.
         file_task.collection_carry_over_failed = True
@@ -244,6 +311,12 @@ async def carry_over_memberships(file_task: FileTask, filename: str, user_id: st
         for key in (bucket.get("key") for bucket in buckets)
         if isinstance(key, str) and key.startswith(COLLECTION_LABEL_PREFIX)
     ]
+    if managed and await libraries_refused(
+        clients.opensearch, user_id, previous, CONTRIBUTE, file_task.contributable_filter_ids
+    ):
+        raise LibraryAccessDenied(
+            f"'{filename}' is in a library you cannot add to, so it was not replaced"
+        )
     if previous:
         file_task.filter_ids = tuple(dict.fromkeys([*file_task.filter_ids, *previous]))
 
@@ -344,8 +417,31 @@ def _with_collection_condition(query_data: dict, label: str) -> dict | None:
     return {**query_data, "filters": {**filters, LABELS_FIELD: [*concrete, label]}}
 
 
-async def _ensure_filter_condition(os_client, filter_id: str) -> None:
-    """Add ``labels: [collection:<id>]`` to the filter if it isn't there yet.
+_access_fields_checked = False
+
+
+async def ensure_access_fields(client: Any, index: str) -> None:
+    """Map ``allowed_principals`` as a keyword before the first library principal is
+    written: an index from an older release would guess text, which never matches."""
+    from utils.opensearch_init import _ensure_keyword_mappings
+
+    for name in (index, KNOWLEDGE_FILTERS_INDEX):
+        await _ensure_keyword_mappings(client, name, ["allowed_principals"])
+
+
+async def ensure_access_fields_once(client: Any) -> None:
+    global _access_fields_checked
+    if _access_fields_checked:
+        return
+    from config.settings import get_index_name
+
+    await ensure_access_fields(client, get_index_name())
+    _access_fields_checked = True
+
+
+async def _ensure_filter_condition(os_client, filter_id: str) -> bool:
+    """Add ``labels: [collection:<id>]`` to the filter if it isn't there yet, and
+    the same label to the principals that may see it. Returns whether it changed.
 
     Reads the current filter and writes back with its sequence number, so an
     edit made since the read is never overwritten: on a conflict it reloads
@@ -359,20 +455,23 @@ async def _ensure_filter_condition(os_client, filter_id: str) -> None:
                 "Knowledge filter no longer exists; skipping collection condition",
                 filter_id=filter_id,
             )
-            return
-        updated = _with_collection_condition(_query_data(hit.get("_source") or {}), label)
-        if updated is None:
-            return
+            return False
+        source = hit.get("_source") or {}
+        changes: dict[str, Any] = {}
+        updated = _with_collection_condition(_query_data(source), label)
+        if updated is not None:
+            changes["query_data"] = json.dumps(updated)
+            changes["updated_at"] = datetime.now(UTC).isoformat()
+        principals = with_own_principal(filter_id, source.get("allowed_principals"))
+        if principals != source.get("allowed_principals"):
+            changes["allowed_principals"] = principals
+        if not changes:
+            return False
         try:
             await os_client.update(
                 index=KNOWLEDGE_FILTERS_INDEX,
                 id=filter_id,
-                body={
-                    "doc": {
-                        "query_data": json.dumps(updated),
-                        "updated_at": datetime.now(UTC).isoformat(),
-                    }
-                },
+                body={"doc": changes},
                 if_seq_no=hit.get("_seq_no"),
                 if_primary_term=hit.get("_primary_term"),
                 refresh="wait_for",
@@ -382,7 +481,8 @@ async def _ensure_filter_condition(os_client, filter_id: str) -> None:
                 continue
             raise
         logger.info("Added collection condition to knowledge filter", filter_id=filter_id)
-        return
+        return True
+    return False
 
 
 async def _label_document_chunks(
@@ -524,6 +624,8 @@ async def apply_collection_labels(upload_task: UploadTask, user_id: str | None) 
                 task_id=upload_task.task_id,
             )
 
+    await ensure_access_fields_once(os_client)
+
     # Files whose chunks were labeled, with the live filters they belong to. A
     # file is marked applied only once each of those filters has its condition.
     labeled_files: list[tuple[FileTask, list[str]]] = []
@@ -583,3 +685,6 @@ async def apply_collection_labels(upload_task: UploadTask, user_id: str | None) 
             invalidate_corpus_caches()
         except Exception:
             pass
+        from services.library_access_service import libraries_changed
+
+        libraries_changed()

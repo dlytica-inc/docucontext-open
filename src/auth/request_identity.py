@@ -91,6 +91,15 @@ async def _attach_opensearch_jwt(
                 user_id=user.user_id,
                 error=str(e),
             )
+            from services.library_access_service import is_library_access_managed
+
+            if is_library_access_managed():
+                # The old row may still open a library this person has lost.
+                raise HTTPException(
+                    status_code=503,
+                    detail="Library access could not be checked. Try again shortly.",
+                    headers={"Retry-After": "5"},
+                ) from e
 
     request.state.opensearch_group_roles = []
 
@@ -139,6 +148,20 @@ def _stage_jwt_roles(request: Request, claims: dict, user_id: str | None) -> Non
             )
     logger.debug(f"JWT roles: {jwt_roles}")
     request.state.jwt_roles = jwt_roles
+
+
+async def _stage_roles(request: Request, claims: dict, user: User) -> None:
+    """``_stage_jwt_roles``, with the default role for a person the library access
+    service knows and whose token has no role of its own."""
+    from auth.jwt_roles import extract_jwt_role_names, jwt_roles_enabled
+    from services.library_access_service import default_role_for
+
+    if jwt_roles_enabled() and not extract_jwt_role_names(claims):
+        role = await default_role_for(user)
+        if role:
+            request.state.jwt_roles = [role]
+            return
+    _stage_jwt_roles(request, claims, user.user_id)
 
 
 async def _resolve_lakehouse_credentials(
@@ -263,7 +286,17 @@ async def _get_ibm_user(request: Request, required: bool) -> Optional["User"]:
                 name = claims.get("display_name", claims.get("username", sub))
                 # RBAC off -> jwt_roles stays None (legacy default-role path,
                 # existing DB roles untouched). RBAC on -> extract + 401 if none.
-                _stage_jwt_roles(request, claims, user_id)
+                await _stage_roles(
+                    request,
+                    claims,
+                    User(
+                        user_id=user_id,
+                        email=email,
+                        name=name,
+                        provider="ibm_ams",
+                        jwt_token=f"Bearer {ibm_token}",
+                    ),
+                )
 
     from utils.run_mode_utils import get_run_mode, is_run_mode_on_prem, is_run_mode_saas
 
@@ -539,7 +572,7 @@ async def resolve_api_key_user(request: Request, api_key_service, session_manage
                 provider="ibm_ams",
                 jwt_token=f"Bearer {token}",
             )
-            _stage_jwt_roles(request, claims, user.user_id)
+            await _stage_roles(request, claims, user)
             logger.debug(
                 "[AUTH] API user authenticated via JWT",
                 user_id=user.user_id,

@@ -14,12 +14,18 @@ from urllib.parse import quote
 from fastapi import Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
 
-from config.settings import OPENRAG_MAX_UPLOAD_MB, get_index_name
+from config.settings import OPENRAG_MAX_UPLOAD_MB, clients, get_index_name
 from dependencies import (
     get_rbac_service,
     get_session_manager,
     has_effective_permission,
     require_api_key_permission,
+)
+from services.collection_membership import COLLECTION_LABEL_PREFIX
+from services.library_access_service import (
+    CONTRIBUTE,
+    is_library_access_managed,
+    libraries_refused,
 )
 from services.original_store import _DOCUMENT_ID, get_original_store
 from session_manager import User
@@ -44,7 +50,7 @@ async def _visible_source(document_id: str, session_manager, user: User) -> dict
         body={
             "query": {"term": {"document_id": document_id}},
             "size": 1,
-            "_source": ["owner", "filename", "mimetype", "source_url"],
+            "_source": ["owner", "filename", "mimetype", "source_url", "labels"],
         },
     )
     hits = (found.get("hits") or {}).get("hits") or []
@@ -135,6 +141,17 @@ async def put_original(
         else:
             allowed = await has_effective_permission(
                 request, user, rbac, "knowledge:delete:anonymous"
+            )
+        if allowed and is_library_access_managed():
+            allowed = not await libraries_refused(
+                clients.opensearch,
+                user.user_id,
+                [
+                    label.removeprefix(COLLECTION_LABEL_PREFIX)
+                    for label in source.get("labels") or []
+                    if label.startswith(COLLECTION_LABEL_PREFIX)
+                ],
+                CONTRIBUTE,
             )
         if not allowed:
             return JSONResponse({"error": "Access denied"}, status_code=403)

@@ -403,7 +403,12 @@ class TaskProcessor:
         if file_task is not None:
             from services.collection_membership import carry_over_memberships
 
-            await carry_over_memberships(file_task, filename, owner_user_id)
+            await carry_over_memberships(
+                file_task,
+                filename,
+                owner_user_id,
+                includes_ownerless=allow_anonymous_delete,
+            )
         deleted = await self.delete_document_by_filename(
             filename,
             opensearch_client,

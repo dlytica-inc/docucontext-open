@@ -325,6 +325,8 @@ Configure cryptographic parameters and connection data isolation protocols.
 | `OPENRAG_TENANT_ID` | `openrag` | Identifier for AAD (Additional Authenticated Data) tenant binding. Ensures that encrypted files are correctly associated with the expected tenant environment. |
 | `IBM_AUTH_ENABLED` | `false` | Enabling this feature queries the IBM Secrets Manager API for your decryption keys natively. If the IBM API request is unauthorized, misconfigured, or fails, the system automatically falls back to evaluating your local `OPENRAG_ENCRYPTION_KEY`. |
 
+To let another service decide who opens which library, see [Manage library access from outside](/library-access).
+
 ## OpenSearch settings
 
 Configure OpenSearch database authentication.

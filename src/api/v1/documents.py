@@ -27,6 +27,7 @@ from dependencies import (
     require_api_key_permission,
 )
 from services.document_metadata import set_document_metadata
+from services.library_access_service import LibraryAccessDenied
 from session_manager import User
 from utils.logging_config import get_logger
 
@@ -284,6 +285,8 @@ async def update_document_metadata_endpoint(
             # As text: the index takes a field's type from its first value and refuses others.
             metadata={k: str(v) for k, v in body.metadata.items()} if body.metadata else None,
         )
+    except LibraryAccessDenied as e:
+        return JSONResponse({"error": str(e)}, status_code=403)
     except Exception as e:
         logger.error("Could not update a document's metadata", error=str(e))
         return JSONResponse({"error": "Failed to update the document"}, status_code=500)
